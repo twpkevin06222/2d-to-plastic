@@ -136,7 +136,7 @@ def reassign(glb: bytes, face_ids: Sequence[int], part_id: int) -> PartsResult:
         raise ValueError("not a parts GLB")
     if not 0 <= part_id <= labels.max() + 1:
         raise ValueError(f"part_id must be 0..{labels.max() + 1}")
-    _, glb_to_source = _node_faces(glb)
+    _, glb_to_source = part_nodes(glb)
     src = glb_to_source[np.asarray(face_ids, np.int64)]
     labels[src[src >= 0]] = part_id
     return build(mesh, labels, colors)
@@ -144,7 +144,7 @@ def reassign(glb: bytes, face_ids: Sequence[int], part_id: int) -> PartsResult:
 
 def load_parts(glb: bytes) -> tuple[trimesh.Trimesh, NDArray[np.int64] | None, dict[int, str]]:
     """The source mesh, plus per-face labels and colours if `glb` is a parts GLB."""
-    nodes, _ = _node_faces(glb)
+    nodes, _ = part_nodes(glb)
     if not nodes:
         mesh = trimesh.load(io.BytesIO(glb), file_type="glb", force="mesh")
         return trimesh.Trimesh(mesh.vertices, mesh.faces, process=False), None, {}
@@ -262,7 +262,7 @@ def _split(
     return PartsResult(glb, parts, labels.tolist(), meta)
 
 
-def _node_faces(
+def part_nodes(
     glb: bytes,
 ) -> tuple[list[tuple[trimesh.Trimesh, list[int], dict[str, Any]]], NDArray[np.int64]]:
     """Part nodes in order as (mesh, cap faces, extras), and a map from GLB face index (node
