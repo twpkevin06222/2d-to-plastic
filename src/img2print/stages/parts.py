@@ -137,7 +137,10 @@ def reassign(glb: bytes, face_ids: Sequence[int], part_id: int) -> PartsResult:
     if not 0 <= part_id <= labels.max() + 1:
         raise ValueError(f"part_id must be 0..{labels.max() + 1}")
     _, glb_to_source = part_nodes(glb)
-    src = glb_to_source[np.asarray(face_ids, np.int64)]
+    ids = np.asarray(face_ids, np.int64)
+    if ids.size and not (ids.min() >= 0 and ids.max() < len(glb_to_source)):
+        raise ValueError(f"face ids must be 0..{len(glb_to_source) - 1}")
+    src = glb_to_source[ids]
     labels[src[src >= 0]] = part_id
     return build(mesh, labels, colors)
 

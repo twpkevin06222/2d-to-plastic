@@ -19,6 +19,11 @@ GIB = 1024**3
 _gpu_lock = asyncio.Lock()
 
 
+def busy() -> bool:
+    """True while a GPU job holds the lock; a new job would queue."""
+    return _gpu_lock.locked()
+
+
 def _device() -> torch.device:
     return torch.device(get_settings().device)
 
