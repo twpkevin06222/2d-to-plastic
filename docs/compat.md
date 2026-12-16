@@ -1,6 +1,256 @@
-# Compatibility notes (py3.12 + cu130)
+# Compatibility: Python 3.12 + CUDA 13.0 + RTX 5090 (sm_120)
 
-| Package | Version | Status | Notes |
+Feasibility spike, 2026-12-16. Machine: Ubuntu 24.04, driver 595.71.05, nvcc 13.0.88, gcc 13.3,
+Python 3.12.16, torch 2.14.1+cu130 (triton 3.8.0), RTX 5090 32 GB.
+
+All five models run in the one project venv. Nothing downgrades Python, CUDA or torch, and no
+file in `third_party/` is edited (no `.patch` files were needed: every fix is a build flag or a
+shim in the spike script, listed below).
+
+How the numbers were taken:
+
+- **Peak VRAM** is `torch.cuda.max_memory_allocated()` over the call, after a reset. It is the
+  allocator peak; `nvidia-smi` shows more (the caching allocator's reserved memory and the CUDA
+  context; not measured).
+- **Time** is wall clock around the call, after model load, with `torch.cuda.synchronize()`.
+  The first call of a process is slower (cuDNN/Triton warm-up); both are given where they differ.
+- Inputs: the three photos in `tests/fixtures/images/` (512 px), their cutouts
+  `tests/fixtures/cutouts/`, and 20k-face meshes generated from them `tests/fixtures/meshes/`.
+- Raw results: `outputs/spike/<model>/results.json`, written by `scripts/spike/<model>.py`.
+
+## Summary
+
+| Model | Code commit | Status | Peak VRAM | Time | Licence (code / weights) |
+|---|---|---|---|---|---|
+| SAM 3 | `facebookresearch/sam3@a922b94` | ✅ | 4.2 GB | 0.06 s / image (text), < 0.01 s (point) | SAM License / SAM License |
+| BiRefNet_HR-matting | `ZhengPeng7/BiRefNet@0dcc783`, HF `5d6b6f8` | ✅ | 5.0 GB | 0.14 s / image at 2048² (fp16) | MIT / MIT |
+| Direct3D-S2 v1.1, 512 | `DreamTechAI/Direct3D-S2@a1cf235` | ✅ | 19.8 – 22.7 GB | 22 – 23 s (38 s first call) | MIT / MIT (+ DINOv2: Apache-2.0) |
+| Direct3D-S2 v1.1, 1024 | same | ✅ | 19.8 – 22.7 GB | 64 – 130 s | same |
+| P3-SAM | `Tencent-Hunyuan/Hunyuan3D-Part@e96be06` | ⚠️ | 12.3 GB (`prompt_bs=8`) | 8 – 10 s / 20k-face mesh | Tencent Hunyuan 3D-Part Community / same, **+ Sonata CC-BY-NC 4.0** |
+| PartField | `nv-tlabs/PartField@373025d` | ⚠️ | 2.6 GB (20k faces), 10.9 GB (100k) | ~2.3 s / mesh features + ~2.2 s / mesh clustering (CPU) | NVIDIA License (**non-commercial**) / same |
+
+⚠️ means it runs on this stack, but with a caveat that needs a decision:
+
+- **P3-SAM**: the repo's default `prompt_bs=32` needs ~47 GB and OOMs on 32 GB; runs at 8
+  (12.3 GB) or 16 (23.9 GB) with the same time. spconv comes from the CUDA 12.6 wheel (no
+  CUDA 13 build exists; verified correct on sm_120, see below).
+- **PartField**: OOMs above ~200k faces at its default `n_point_per_face=1000` (300k faces
+  OOMs). The checkpoint must be loaded with full pickle (`weights_only=False`).
+- Both part models carry **non-commercial / territorial licence terms** (see Licences).
+
+Resolution of Direct3D-S2: 512 and 1024 reached the same allocated peak per object in these runs
+(the README's "24 GB for 1024" is probably reserved memory); 1024 costs ~3x the time and yields
+~4x the faces (2.8 – 12.9 M).
+
+## Licences
+
+Not legal advice; read each licence before shipping anything.
+
+| Model | Code | Weights | Notes |
 |---|---|---|---|
-| torch | 2.14.1+cu130 | OK | cu130 index |
-| torchvision | 0.29.1+cu130 | OK | cu130 index |
+| SAM 3 | SAM License (Meta, 2025-11-19) | SAM License; gated on HF (access request) | Commercial use allowed. Bans ITAR / military / weapons uses; licence ends if you sue Meta over SAM IP. |
+| BiRefNet | MIT | MIT (`ZhengPeng7/BiRefNet_HR-matting`) | Author states the weights are commercially usable despite non-commercial training sets. Avoid `briaai/RMBG-2.0` (BiRefNet fine-tune, CC-BY-NC). |
+| Direct3D-S2 | MIT | MIT (`wushuang98/Direct3D-S2`) | Its image encoder DINOv2 ViT-L/14-reg is fetched by `torch.hub` (Apache-2.0). |
+| P3-SAM | Tencent Hunyuan 3D-Part Community License | same (`tencent/Hunyuan3D-Part`) | **Does not apply in the EU, UK or South Korea.** Distribution needs the licence + NOTICE text; must not imply Tencent endorsement. The checkpoint contains the full Sonata backbone (453 `sonata.*` tensors), fine-tuned from Sonata weights that are **CC-BY-NC 4.0**, so treat P3-SAM as non-commercial. Sonata code is Apache-2.0. |
+| PartField | NVIDIA License | NVIDIA License (`mikaelaangel/partfield-ckpt`, linked from the official README) | **Non-commercial research/education only.** The PartNet-trained model is not released. |
+
+Fixture images: public domain / CC0, sources in `tests/fixtures/images/LICENSES.md`.
+
+## Reproduce
+
+System prerequisites (not installable by uv):
+
+- CUDA toolkit 13.0 at `/usr/local/cuda-13.0` (the builds set `CUDA_HOME` to it), gcc ≤ 13.
+- sparsehash headers for torchsparse: `sudo apt install libsparsehash-dev`.
+  Without root: `apt-get download libsparsehash-dev && dpkg -x libsparsehash-dev_*.deb
+  ~/.cache/img2print/sysdeps/sparsehash` and run the first `uv sync` with
+  `CPLUS_INCLUDE_PATH=~/.cache/img2print/sysdeps/sparsehash/usr/include` (this spike did that).
+- Hugging Face login with access granted to `facebook/sam3` (`hf auth login`).
+
+```bash
+git submodule update --init
+UV_CONCURRENT_BUILDS=1 uv sync    # first run builds 6 packages from source, 17 min on 20 cores
+
+M=${IMG2PRINT_MODEL_DIR:-~/.cache/img2print/models}
+hf download facebook/sam3 sam3.pt config.json --revision 3c879f39826c281e95690f02c7821c4de09afae7 --local-dir $M/sam3
+hf download ZhengPeng7/BiRefNet_HR-matting --revision 5d6b6f8adcb5b417c871b1d84ceaae9871355b7f --local-dir $M/BiRefNet_HR-matting
+hf download wushuang98/Direct3D-S2 --include "direct3d-s2-v-1-1/*" --revision 5289882b0f22e7ba377ddd4e82bd378eb82deb89 --local-dir $M/Direct3D-S2
+hf download tencent/Hunyuan3D-Part p3sam/p3sam.safetensors p3sam/config.json LICENSE.txt NOTICE.txt --revision 677174466c53571e8bacd5050dff5948734a1a4d --local-dir $M/Hunyuan3D-Part
+hf download facebook/sonata sonata.pth --revision df99897472c09f91ba9288da0a034aacffc0b010 --local-dir $M/sonata
+hf download mikaelaangel/partfield-ckpt --revision 90b9b1e08b6a12fdcb6ee26b4854a26235e1765f --local-dir $M/partfield
+# DINOv2 (Direct3D-S2) is fetched by torch.hub into ~/.cache/torch/hub on first run (1.2 GB).
+
+# Run as modules, not as files: scripts/spike/sam3.py would shadow the sam3 package.
+uv run python -m scripts.spike.sam3
+uv run python -m scripts.spike.birefnet      # also rewrites tests/fixtures/cutouts/
+uv run python -m scripts.spike.direct3d_s2   # reads cutouts, rewrites tests/fixtures/meshes/
+uv run python -m scripts.spike.p3sam         # reads meshes
+uv run python -m scripts.spike.partfield     # reads meshes
+```
+
+Weights total 10.2 GB (+1.2 GB DINOv2).
+
+## Source-built packages
+
+No wheel exists for cp312 + torch 2.14 + cu130 for any of these (PyG publishes only `pyg_lib`
+for torch 2.14; flash-attn's newest release wheel targets torch 2.9). All are built by `uv sync`
+from the settings in `pyproject.toml`: `[tool.uv.extra-build-dependencies]` pins the build's torch
+to the runtime one (`match-runtime`), `[tool.uv.extra-build-variables]` sets
+`TORCH_CUDA_ARCH_LIST="12.0"` and `MAX_JOBS`, and `[[tool.uv.dependency-metadata]]` declares the
+static metadata `match-runtime` needs (git and setup.py-only sources do not provide it).
+
+| Package | Version / source | Build notes |
+|---|---|---|
+| flash-attn | 2.8.4, git `Dao-AILab/flash-attention@b4a674a` | Release 2.8.3.post2 fails: it compiles with `-std=c++17`, and torch ≥ 2.13 headers need C++20 (`std::strong_ordering`). Fixed upstream in `edb5c76` (unreleased), so pinned to main. `FLASH_ATTN_CUDA_ARCHS=120` builds sm_120 only; `MAX_JOBS=6 NVCC_THREADS=2` stays under ~40 GB RAM. The git clone pulls ROCm's composable_kernel twice (~1.7 GB, ~20 min on slow links). |
+| torchsparse | 2.1.0, git `mit-han-lab/torchsparse@385f5ce` | Its setup.py passes `nvcc -std=c++17`; `NVCC_APPEND_FLAGS=-std=c++20` overrides it (nvcc keeps the last `-std`, with a warning). Needs sparsehash headers. `FORCE_CUDA=1`. |
+| torch-scatter | 2.1.2 (PyPI sdist) | Builds as is; `FORCE_CUDA=1`. |
+| udf-ext | Direct3D-S2's `third_party/voxelize` (path source) | Builds as is. |
+| mesh2sdf | 1.1.0 (sdist) | Builds as is (CPU). |
+| fpsample | 1.0.2 (sdist) | Builds as is (CPU). |
+
+Smoke checks after the build, all on sm_120: flash-attn `flash_attn_varlen_func` vs PyTorch SDPA,
+max error 7.8e-3 in bf16; `torch_scatter.scatter_mean` vs `index_reduce`, 4.5e-8; torchsparse
+`Conv3d` forward runs.
+
+**spconv** (P3-SAM's Sonata backbone): no CUDA 13 build exists (latest release 2.3.8, Dec 2024;
+source builds need cumm + `CUDA_STANDARD 17` edits, per spconv issues #746, #765). The
+`spconv-cu126==2.3.8` / `cumm-cu126==0.7.11` wheels install alongside torch cu130 without
+pulling any CUDA 12 runtime package, and work on sm_120: a `SubMConv3d` matched a dense
+`conv3d` reference to 3.8e-4 (TF32), and forward, backward and fp16 autocast run. Decision
+needed only if this wheel ever breaks: build spconv from source or try `spconv-triton`.
+
+## Environment pins forced by the models
+
+| Pin | Why |
+|---|---|
+| `numpy==1.26.4` (via `sam3`'s `numpy>=1.26,<2`) | sam3 declares `numpy<2`. scipy resolves to 1.17.1. Every other model works on numpy 1.26. |
+| `setuptools<81` (80.10.2) | `sam3.model_builder` does `import pkg_resources`, removed in setuptools 81. Also provides the `distutils` shim PartField imports (`from distutils.util import strtobool`). |
+| `pycocotools` | Imported by `sam3.model_builder`, but only listed in sam3's dev extras. |
+| `diffusers` | Direct3D-S2's config instantiates `diffusers.schedulers.FlowMatchEulerDiscreteScheduler` by name; `requirements.txt` lists it but no import does. |
+| `utils3d@9a4eb15` | Direct3D-S2 uses the pre-1.0 API (`utils3d.torch.RastContext`); same pin as TRELLIS. |
+
+Dropped from upstream requirements: Direct3D-S2's `transformers==4.40.2` (only used by its
+internal BiRefNet, which an RGBA input skips; transformers 5.27.1 works for BiRefNet) and
+`triton==3.1.0` (its Triton kernels run on triton 3.8.0 unchanged).
+
+## Per-model notes
+
+### SAM 3
+
+- Install: path source `third_party/sam3` (editable), plus the pins above. No CUDA extension.
+  The optional `flash-attn-3` / `cc_torch` speedups in its README were not tried.
+- Load: `build_sam3_image_model(checkpoint_path=..., load_from_HF=False,
+  enable_inst_interactivity=True)`; the last flag adds the SAM 1-style point/box predictor.
+- **Input**: PIL RGB image of any size; resized internally to 1008×1008. Text prompt via
+  `Sam3Processor.set_text_prompt`; points/boxes via `model.predict_inst(state, point_coords,
+  point_labels, box, multimask_output)` in original-image pixel coordinates. Ran under bf16
+  autocast.
+- **Output**: text: `masks` (N, 1, H, W) bool at original size, `boxes` (N, 4) xyxy pixels,
+  `scores` (N,), with N above `confidence_threshold=0.5`. Points: numpy masks (3, H, W), scores.
+- Results: text found each object once (scores 0.93 – 0.97) with clean masks. A point at the box
+  centre gives the part under it: on the toy car it selected the "1" decal (IoU 0.05 with the
+  whole car), on the mug and duck the whole object (IoU 0.99 / 0.96). The segment stage should
+  use text, or a point plus "largest of the multimask outputs", for whole objects.
+- Load 5.4 s, 3.5 GB. First text call 0.46 s, then 0.06 s.
+
+### BiRefNet (HR-matting)
+
+- Install: nothing beyond `transformers`, `timm`, `kornia`, `einops`. The model code is
+  `birefnet.py` from the HF model repo, run with `trust_remote_code=True`, so the HF revision
+  above pins the code, not the git submodule (kept for reference: README, training code).
+- Chosen over BiRefNet-V2: V2 (Dec 2026, MIT + DINOv3 licence) has DIS/COD/HRSOD weights only;
+  its author says the v1 general-use weights "remain the ones to use in applications".
+  `BiRefNet_HR-matting` is the v1 general matting model trained at 2048², which fits alpha
+  refinement.
+- **Input**: RGB, resized to 2048×2048, ImageNet mean/std, fp16. **Output**: logits
+  (1, 1, 2048, 2048); `sigmoid` gives alpha, resized back to the photo.
+- **Pipeline finding**: on a busy background (rubber duck on a shiny grate) the matte has faint
+  alpha (up to 0.39) far from the object. Direct3D-S2 crops at `alpha > 0`, so the duck became
+  small in frame and the mesh grew a large ground plate. Zeroing alpha < 0.1 fixed it; the
+  segment stage should gate the matte with the (dilated) SAM 3 mask.
+- 0.14 s per image (0.5 s first call), 5.0 GB; load 1.1 s.
+
+### Direct3D-S2
+
+- Install: the repo is **not pip-installable**: `direct3d_s2/` has no top-level `__init__.py`,
+  so `find_packages()` finds nothing and `pip install -e .` installs an empty package (upstream
+  works only because they run from the repo root). Put `third_party/Direct3D-S2` on `sys.path`.
+  CUDA deps: torchsparse (default sparse backend), flash-attn (spatial sparse attention),
+  `udf_ext`. Not needed at `remesh=False` (default): nvdiffrast (used by `utils3d`'s rasteriser
+  in `postprocess_mesh`). `xformers`, `spconv`, `vox2seq` are optional backends, not installed.
+- Weights: v1.1 subfolder, 4.2 GB (dense 1.5, sparse 512 1.1, sparse 1024 1.1, two refiners
+  0.27 each). `pipe.to("cuda")` keeps all five resident: 6.25 GB after load (12.6 s).
+  DINOv2 comes from `torch.hub.load("facebookresearch/dinov2", ...)`, which runs **unpinned code
+  from GitHub main**; the adapter should pin or vendor it.
+- **Input**: RGBA image (if RGB, it runs its own BiRefNet first). Preprocess: crop to the
+  `alpha > 0` bounding box (no margin), composite onto **white**, resize to 518×518, DINOv2
+  ViT-L/14-reg features.
+- **Output**: `trimesh.Trimesh`, watertight, centred, longest side ≈ 1.9 units (normalised
+  [-1, 1]; no real-world scale), up axis +Y (matches glTF). 512: 0.7 – 3.2 M faces;
+  1024: 2.8 – 12.9 M faces. Far above the 1 M `max_faces` the generate stage must decimate to.
+- Defaults: 50 dense steps + 30 sparse-512 steps + (1024 only) 15 sparse-1024 steps, CFG 7.0.
+  Seed through `generator=torch.Generator("cuda").manual_seed(seed)`.
+- Times above; the first generation of a process is ~15 s slower (warm-up; likely the Triton
+  JIT of the sparse attention kernels).
+
+### P3-SAM
+
+- Install: path imports only (`P3-SAM`, `P3-SAM/demo`, `XPart/partgen` on `sys.path`; the
+  model imports Sonata from `XPart/partgen/models/sonata`). CUDA deps: spconv (cu126 wheel),
+  torch-scatter, flash-attn (Sonata uses it by default). Also `addict`, `fpsample`, `numba`,
+  `scikit-learn`. The `utils/chamfer3D` CUDA extension is **not** needed: only
+  `auto_mask_no_postprocess.py` uses it, and that file calls `importlib.find_loader`, removed
+  in Python 3.12, so it does not run on 3.12 anyway. Use `demo/auto_mask.py` (`AutoMask`).
+- Shim: `build_P3SAM()` calls `sonata.load("sonata", download_root="/root/sonata")`
+  (hard-coded, unwritable). The spike replaces `sonata.load` to read the local `sonata.pth`,
+  whose only use is the architecture config: `p3sam.safetensors` overwrites every weight.
+  (`load_state_dict(ckpt_path=None)` would also download to a broken path, `'/.cache/p3sam'`.)
+- **Input**: `trimesh.Trimesh` (any scale: normalised internally). Defaults: 100k surface
+  samples, 400 FPS prompt points, IoU threshold 0.95, mesh cleaning on, seed 42.
+- **Output**: `aabb` (P, 2, 3) per part, `face_ids` (F,) int per face (-1 = unlabelled; none
+  in these runs), and the cleaned mesh (same faces here).
+- Results on the 20k-face fixtures: mug 4 parts, duck 7, toy car 14 – 15 (wheels, steering
+  wheel, seat, body). Not bit-for-bit deterministic between runs with the same seed (car: 15
+  then 14 parts).
+- **VRAM is set by `prompt_bs`, not mesh size**: 8 → 12.3 GB, 16 → 23.9 GB, 32 (default) →
+  OOM (asked for ~9.3 GB more at 22 GB used). Same 14 s on a 474k-face demo mesh at 8 or 16.
+
+### PartField
+
+- Install: path import (`third_party/PartField` on `sys.path`). CUDA dep: torch-scatter only
+  (`scatter_mean`, `scatter_max`); PVCNN has no custom kernels here. Also `lightning` (2.6.6
+  works; README pins 2.2), `h5py`, `yacs`, `plyfile`, `loguru`, `boto3`, `pytz`, `mesh2sdf`,
+  `tetgen`, `vtk` (all imported at module level by `dataloader.py`), and `open3d`, `networkx`,
+  `matplotlib` for clustering.
+- Shims in the spike:
+  - The checkpoint pickles its `yacs.CfgNode` config; torch ≥ 2.6's `weights_only` loader
+    cannot rebuild it, even with `add_safe_globals` (it is a dict subclass). The spike sets
+    `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1`, which runs pickle code from the file: acceptable only
+    for this pinned revision. The adapter should convert it once to safetensors.
+  - `run_part_clustering.py` calls `plt.cm.get_cmap`, removed in matplotlib 3.9: the spike
+    restores the alias (`matplotlib.colormaps[name].resampled(lut)`).
+  - It writes to `./exp_results/` and **skips meshes whose feature file exists**; the spike
+    `chdir`s into its output folder and clears it first.
+- Runs the repo's two steps: `partfield_inference.py -c configs/final/demo.yaml` (Lightning,
+  DDP strategy on one GPU, fp16 mixed) then `run_part_clustering.py --use_agglo True
+  --max_num_clusters 20 --option 1 --with_knn True` (README settings for generated meshes).
+- **Input**: folder of `.glb`/`.obj` meshes (normalised internally). **Output**: per-face
+  features `part_feat_<name>_0.npy`, then per-face labels for every cluster count
+  `cluster_out/<name>_0_<k>.npy`, k = 1 – 20: someone must choose k (P3-SAM picks the part
+  count itself).
+- **VRAM scales with face count** (`n_point_per_face=1000` samples per face): 20k faces
+  2.6 GB, 100k faces 10.9 GB, 300k faces OOM, 474k OOM. The parts stage must run on a copy
+  decimated to ≤ ~100k faces and transfer labels back, or lower `n_point_per_face`.
+- 3 fixture meshes: features 7.0 s (incl. Lightning start-up), clustering 6.7 s on CPU.
+
+## Consequences for the pipeline design
+
+- The 28 GB `IMG2PRINT_VRAM_BUDGET_GB` default holds one Direct3D-S2 run (≤ 22.8 GB allocated)
+  but not Direct3D-S2 plus anything else; the ModelManager must unload it before the part
+  models, and vice versa.
+- Segment stage: gate the BiRefNet alpha with the SAM 3 mask, and zero faint alpha before
+  Direct3D-S2.
+- Generate stage: output is normalised (no scale), 1 – 13 M faces; decimate before returning.
+- Parts stage: run part models on a ≤ 100k-face copy. P3-SAM gives a part count; PartField
+  needs a chosen k. Both licences are non-commercial in practice; if commercial use matters,
+  neither part model is usable as is.

@@ -1,0 +1,16 @@
+[submodule "third_party/sam3"]
+	path = third_party/sam3
+	url = https://github.com/facebookresearch/sam3.git
+[submodule "third_party/BiRefNet"]
+	path = third_party/BiRefNet
+	url = https://github.com/ZhengPeng7/BiRefNet.git
+[submodule "third_party/Direct3D-S2"]
+	path = third_party/Direct3D-S2
+	url = https://github.com/DreamTechAI/Direct3D-S2.git
+[submodule "third_party/Hunyuan3D-Part"]
+	path = third_party/Hunyuan3D-Part
+	url = https://github.com/Tencent-Hunyuan/Hunyuan3D-Part.git
+[submodule "third_party/PartField"]
+	path = third_party/PartField
+	url = https://github.com/nv-tlabs/PartField.git
+	ignore = untracked

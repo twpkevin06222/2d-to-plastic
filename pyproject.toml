@@ -23,6 +23,91 @@ dependencies = [
 
 [dependency-groups]
 dev = ["pytest", "pytest-asyncio", "httpx", "ruff", "mypy"]
+# Third-party model code and its runtime deps; see docs/compat.md.
+models = [
+    # SAM 3
+    "sam3",
+    "pycocotools",  # imported by sam3.model_builder but only listed in its dev extras
+    "setuptools<81",  # sam3.model_builder imports pkg_resources, removed in setuptools 81
+    # BiRefNet (loaded via transformers trust_remote_code)
+    "transformers",
+    "timm",
+    "kornia",
+    "einops",
+    # Direct3D-S2 (no top-level __init__.py, so not installable; put third_party/Direct3D-S2 on sys.path)
+    "udf-ext",
+    "torchsparse",
+    "flash-attn",
+    "omegaconf",
+    "diffusers",  # schedulers, instantiated by name from the model config
+    "scikit-image",
+    "pymeshfix",
+    "pyvista",
+    "igraph",
+    "utils3d",
+    # P3-SAM (Sonata backbone)
+    "spconv-cu126",  # no CUDA 13 build exists; the cu126 wheel is verified on sm_120 (docs/compat.md)
+    "torch-scatter",
+    "addict",
+    "fpsample",
+    "numba",
+    "scikit-learn",
+    "safetensors",
+    # PartField
+    "lightning",
+    "h5py",
+    "yacs",
+    "plyfile",
+    "loguru",
+    "boto3",
+    "pytz",
+    "mesh2sdf",
+    "tetgen",
+    "vtk",
+    "open3d",
+    "networkx",
+    "psutil",
+    "matplotlib",
+]
+
+[tool.uv]
+default-groups = ["dev", "models"]
+
+# Source-built CUDA extensions compile against the installed torch and only for sm_120.
+[tool.uv.extra-build-dependencies]
+flash-attn = [{ requirement = "torch", match-runtime = true }, "ninja", "psutil", "packaging", "wheel", "setuptools"]
+torch-scatter = [{ requirement = "torch", match-runtime = true }, "ninja"]
+torchsparse = [{ requirement = "torch", match-runtime = true }, "ninja"]
+udf-ext = [{ requirement = "torch", match-runtime = true }, "ninja"]
+
+[tool.uv.extra-build-variables]
+flash-attn = { FLASH_ATTENTION_FORCE_BUILD = "TRUE", FLASH_ATTN_CUDA_ARCHS = "120", TORCH_CUDA_ARCH_LIST = "12.0", MAX_JOBS = "6", NVCC_THREADS = "2", CUDA_HOME = "/usr/local/cuda-13.0" }
+torch-scatter = { FORCE_CUDA = "1", TORCH_CUDA_ARCH_LIST = "12.0", MAX_JOBS = "8", CUDA_HOME = "/usr/local/cuda-13.0" }
+# torchsparse passes nvcc -std=c++17; nvcc keeps the last -std, and torch>=2.13 needs C++20.
+# Needs the sparsehash headers: apt install libsparsehash-dev (see docs/compat.md).
+torchsparse = { FORCE_CUDA = "1", TORCH_CUDA_ARCH_LIST = "12.0", MAX_JOBS = "8", NVCC_APPEND_FLAGS = "-std=c++20", CUDA_HOME = "/usr/local/cuda-13.0" }
+udf-ext = { TORCH_CUDA_ARCH_LIST = "12.0", CUDA_HOME = "/usr/local/cuda-13.0" }
+
+# match-runtime needs static metadata, which git/setup.py-only sources lack; declare it here.
+[[tool.uv.dependency-metadata]]
+name = "flash-attn"
+version = "2.8.4"
+requires-dist = ["torch", "einops"]
+
+[[tool.uv.dependency-metadata]]
+name = "torchsparse"
+version = "2.1.0"
+requires-dist = ["numpy", "backports.cached-property", "tqdm", "typing-extensions", "rootpath", "torch", "torchvision"]
+
+[[tool.uv.dependency-metadata]]
+name = "torch-scatter"
+version = "2.1.2"
+requires-dist = []
+
+[[tool.uv.dependency-metadata]]
+name = "udf-ext"
+version = "0.0.0"
+requires-dist = []
 
 [build-system]
 requires = ["uv_build>=0.9,<0.14"]
@@ -31,6 +116,13 @@ build-backend = "uv_build"
 [tool.uv.sources]
 torch = { index = "pytorch-cu130" }
 torchvision = { index = "pytorch-cu130" }
+sam3 = { path = "third_party/sam3", editable = true }
+# 2.8.3.post2 compiles with -std=c++17; torch>=2.13 headers need C++20 (fixed upstream in edb5c76, unreleased).
+flash-attn = { git = "https://github.com/Dao-AILab/flash-attention", rev = "b4a674a0405241d66756abe10d9e1f455145ae8c" }
+udf-ext = { path = "third_party/Direct3D-S2/third_party/voxelize" }
+torchsparse = { git = "https://github.com/mit-han-lab/torchsparse", rev = "385f5ce8718fcae93540511b7f5832f4e71fd835" }
+# Direct3D-S2 uses the pre-1.0 utils3d API (utils3d.torch.RastContext); same pin as TRELLIS.
+utils3d = { git = "https://github.com/EasternJournalist/utils3d", rev = "9a4eb15e4021b67b12c460c7057d642626897ec8" }
 
 [[tool.uv.index]]
 name = "pytorch-cu130"
@@ -48,6 +140,7 @@ markers = ["gpu: needs the CUDA GPU (RTX 5090)"]
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+extend-exclude = ["third_party"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM"]
