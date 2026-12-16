@@ -62,6 +62,9 @@ def export(
     """colors overrides the parts GLB's node colours; filament_map (part -> 1-based filament
     slot) overrides the default of one slot per distinct colour."""
     parts = _parts_mm(parts_glb, plate_center)
+    unknown = sorted(set(colors or {}) - set(range(len(parts))))
+    if unknown:
+        raise ValueError(f"no part {unknown}: the parts are 0..{len(parts) - 1}")
     part_colors = {i: c for i, (_, c) in enumerate(parts)} | (colors or {})
     for c in part_colors.values():
         if not HEX.match(c):

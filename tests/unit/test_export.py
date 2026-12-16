@@ -155,3 +155,5 @@ def test_filament_count_warnings(n: int, expect: str | None) -> None:
 def test_export_rejects_bad_colour() -> None:
     with pytest.raises(ValueError):
         export(two_part_glb(), {0: "red"}, fmt="3mf")
+    with pytest.raises(ValueError, match="no part"):
+        export(two_part_glb(), {5: "#FF0000"}, fmt="3mf")
