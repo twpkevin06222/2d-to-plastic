@@ -1,6 +1,8 @@
 import io
+import json
 import struct
 import zipfile
+from pathlib import Path
 from xml.etree import ElementTree as ET
 
 import numpy as np
@@ -80,9 +82,56 @@ def test_stl_round_trip() -> None:
     assert mesh.bounds[0][2] == pytest.approx(0, abs=1e-4)
 
 
-def test_bambu_needs_the_reference() -> None:
-    with pytest.raises(NotImplementedError, match="bambu_reference.3mf"):
-        export(two_part_glb(), fmt="bambu_3mf")
+def bambu_files(data: bytes) -> dict[str, bytes]:
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        return {n: z.read(n) for n in z.namelist()}
+
+
+def test_bambu_round_trip() -> None:
+    glb = two_part_glb({0: "#ff0000", 1: "#00ff00"})
+    r = export(glb, fmt="bambu_3mf")
+    files = bambu_files(r.data)
+    root = ET.fromstring(files["3D/3dmodel.model"])
+    item = root.find("m:build/m:item", NS)
+    assert item is not None and item.get("transform") == "1 0 0 0 1 0 0 0 1 170.0 160.0 0"
+    parts = mesh_objects(ET.fromstring(files["3D/Objects/object_1.model"]))
+    assert len(parts) == 2
+    for o in parts:
+        mesh = trimesh.Trimesh(*object_mesh(o))
+        assert mesh.is_watertight and mesh.volume == pytest.approx(1000, rel=1e-4)
+    v = np.vstack([object_mesh(o)[0] for o in parts])
+    assert v.max(0) - v.min(0) == pytest.approx([20, 10, 10], abs=1e-3)
+    assert v.min(0)[2] == pytest.approx(0, abs=1e-4)
+    cfg = ET.fromstring(files["Metadata/model_settings.config"])
+    extruders = [e.get("value") for e in cfg.iterfind("object/part/metadata[@key='extruder']")]
+    assert extruders == ["1", "2"]
+    project = json.loads(files["Metadata/project_settings.config"])
+    assert project["filament_colour"] == ["#FF0000", "#00FF00"]
+
+
+def test_bambu_shared_colour_shares_a_filament() -> None:
+    r = export(two_part_glb(), {0: "#123456", 1: "#123456"}, fmt="bambu_3mf")
+    files = bambu_files(r.data)
+    cfg = ET.fromstring(files["Metadata/model_settings.config"])
+    extruders = [e.get("value") for e in cfg.iterfind("object/part/metadata[@key='extruder']")]
+    assert extruders == ["1", "1"]
+    assert json.loads(files["Metadata/project_settings.config"])["filament_colour"] == ["#123456"]
+
+
+def test_bambu_matches_the_reference_layout() -> None:
+    """The keys the writer relies on are where Bambu Studio put them in its own file."""
+    ref = bambu_files((Path(__file__).parents[1] / "fixtures" / "bambu_reference.3mf").read_bytes())
+    ours = bambu_files(export(two_part_glb(), fmt="bambu_3mf").data)
+    shared = ("3D/3dmodel.model", "3D/_rels/3dmodel.model.rels", "Metadata/model_settings.config")
+    for name in shared:
+        assert name in ref and name in ours
+    for files in (ref, ours):
+        cfg = ET.fromstring(files["Metadata/model_settings.config"])
+        assert cfg.findall("object/part/metadata[@key='extruder']")
+        assert "filament_colour" in json.loads(files["Metadata/project_settings.config"])
+        root = ET.fromstring(files["3D/3dmodel.model"])
+        assert root.get("unit") == "millimeter"
+        assert root.findall("m:resources/m:object/m:components/m:component", NS)
 
 
 def test_slot_dedup() -> None:

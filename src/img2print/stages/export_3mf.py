@@ -3,8 +3,9 @@
 - stl: the source mesh (part caps removed, parts rejoined), one closed body, binary STL.
 - 3mf: 3MF core spec. One mesh object per part, coloured through `basematerials`, grouped by
   one components object that is the single build item. No Bambu metadata.
-- bambu_3mf: not written yet. Bambu's part/filament metadata is not in the 3MF standard and
-  must be derived from tests/fixtures/bambu_reference.3mf (CLAUDECODE.md), which is missing.
+- bambu_3mf: the layout Bambu Studio itself saves (docs/3mf-notes.md): one object whose parts
+  are mesh objects in 3D/Objects/object_1.model, each part's filament in
+  Metadata/model_settings.config, filament colours in Metadata/project_settings.config.
 
 All formats: GLB metres +Y up -> millimetres +Z up (mesh/units.py); with plate_center, the
 model is centred on X/Y = 0 with its lowest point at z = 0. Each output is parsed back and
@@ -12,8 +13,10 @@ checked (well-formed XML, vertex/triangle counts, every volume closed) before it
 """
 
 import io
+import json
 import re
 import struct
+import uuid
 import zipfile
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -29,7 +32,13 @@ from img2print.stages.parts import load_parts, part_nodes
 
 Format = Literal["bambu_3mf", "3mf", "stl"]
 CORE_NS = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
-NS = {"m": CORE_NS}
+PROD_NS = "http://schemas.microsoft.com/3dmanufacturing/production/2015/06"
+NS = {"m": CORE_NS, "p": PROD_NS}
+# Values copied from tests/fixtures/bambu_reference.3mf (an H2S project).
+BAMBU_APP = "BambuStudio-02.09.01.70"  # Bambu Studio reads its own metadata only from its files
+BED_CENTER_MM = (170.0, 160.0)  # shortcut: H2S bed (340 x 320); make it a setting for other beds
+FILAMENT_PRESET = "Bambu PLA Basic @BBL H2S"
+OBJECTS_PATH = "/3D/Objects/object_1.model"
 AMS_SLOTS = 4  # one AMS
 MAX_FILAMENTS = 16  # four AMS units
 HEX = re.compile(r"^#[0-9A-Fa-f]{6}$")
@@ -81,10 +90,10 @@ def export(
         _check_3mf(data, meshes)
         return ExportResult(data, "3mf", warnings, meta)
     if fmt == "bambu_3mf":
-        raise NotImplementedError(
-            "bambu_3mf needs tests/fixtures/bambu_reference.3mf (a 2-colour file exported by "
-            "Bambu Studio) to derive Bambu's metadata from; see docs/3mf-notes.md"
-        )
+        center = BED_CENTER_MM if plate_center else (0.0, 0.0)
+        data = _bambu_3mf(meshes, [slots[i] for i in range(len(parts))], slot_colors, center)
+        _check_bambu(data, meshes, slots, slot_colors)
+        return ExportResult(data, "3mf", warnings, meta)
     raise ValueError(f"unknown format {fmt!r}")
 
 
@@ -228,7 +237,10 @@ def _check_3mf(data: bytes, meshes: Sequence[trimesh.Trimesh]) -> None:
         root = ET.fromstring(z.read("3D/3dmodel.model"))
     if root.get("unit") != "millimeter":
         raise RuntimeError("3MF check: unit is not millimeter")
-    objs = mesh_objects(root)
+    _check_objects(mesh_objects(root), meshes)
+
+
+def _check_objects(objs: Sequence[ET.Element], meshes: Sequence[trimesh.Trimesh]) -> None:
     if len(objs) != len(meshes):
         raise RuntimeError(f"3MF check: {len(objs)} mesh objects, expected {len(meshes)}")
     for o, m in zip(objs, meshes, strict=True):
@@ -250,3 +262,111 @@ def object_mesh(obj: ET.Element) -> tuple[NDArray[np.float64], NDArray[np.int64]
     tri = obj.iterfind(".//m:triangle", NS)
     f = [[int(e.get(a, "-1")) for a in ("v1", "v2", "v3")] for e in tri]
     return np.array(v, np.float64), np.array(f, np.int64)
+
+
+# --- Bambu 3MF ----------------------------------------------------------------------------
+
+BAMBU_RELS = """<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+ <Relationship Target="{target}" Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>
+</Relationships>"""  # noqa: E501
+
+
+def _bambu_model(body: str, metadata: str = "") -> str:
+    return (
+        f'<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="en-US" '
+        f'xmlns="{CORE_NS}" xmlns:BambuStudio="http://schemas.bambulab.com/package/2021" '
+        f'xmlns:p="{PROD_NS}" requiredextensions="p">'
+        f'{metadata}<metadata name="BambuStudio:3mfVersion">1</metadata>{body}</model>'
+    )
+
+
+def _uuid() -> str:
+    return str(uuid.uuid4())
+
+
+def _bambu_3mf(
+    meshes: Sequence[trimesh.Trimesh],
+    part_slots: Sequence[int],
+    slot_colors: Sequence[str],
+    center: tuple[float, float],
+) -> bytes:
+    """Parts are objects 1..N in OBJECTS_PATH; the assembly is object N + 1, placed on the plate
+    by its build item transform."""
+    n = len(meshes)
+    asm = n + 1
+    parts = "".join(
+        f'<object id="{i + 1}" p:UUID="{_uuid()}" type="model">{_mesh_xml(m)}</object>'
+        for i, m in enumerate(meshes)
+    )
+    comps = "".join(
+        f'<component p:path="{OBJECTS_PATH}" objectid="{i + 1}" p:UUID="{_uuid()}" '
+        f'transform="1 0 0 0 1 0 0 0 1 0 0 0"/>'
+        for i in range(n)
+    )
+    root = _bambu_model(
+        f'<resources><object id="{asm}" p:UUID="{_uuid()}" type="model"><components>{comps}'
+        f'</components></object></resources><build p:UUID="{_uuid()}"><item objectid="{asm}" '
+        f'p:UUID="{_uuid()}" transform="1 0 0 0 1 0 0 0 1 {center[0]} {center[1]} 0" '
+        f'printable="1"/></build>',
+        f'<metadata name="Application">{BAMBU_APP}</metadata>',
+    )
+    settings = "".join(
+        f'<part id="{i + 1}" subtype="normal_part"><metadata key="name" value="part_{i:03d}"/>'
+        f'<metadata key="extruder" value="{s}"/></part>'
+        for i, s in enumerate(part_slots)
+    )
+    model_settings = (
+        f'<?xml version="1.0" encoding="UTF-8"?>\n<config><object id="{asm}">'
+        f'<metadata key="name" value="model"/><metadata key="extruder" value="1"/>'
+        f"{settings}</object></config>"
+    )
+    project = {
+        "from": "project",
+        "name": "project_settings",
+        "version": BAMBU_APP.split("-")[1],
+        "filament_colour": list(slot_colors),
+        "filament_multi_colour": list(slot_colors),
+        "filament_settings_id": [FILAMENT_PRESET] * len(slot_colors),
+    }
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", CONTENT_TYPES)
+        z.writestr("_rels/.rels", BAMBU_RELS.format(target="/3D/3dmodel.model"))
+        z.writestr("3D/3dmodel.model", root)
+        z.writestr("3D/_rels/3dmodel.model.rels", BAMBU_RELS.format(target=OBJECTS_PATH))
+        z.writestr(OBJECTS_PATH.lstrip("/"), _bambu_model(f"<resources>{parts}</resources>"))
+        z.writestr("Metadata/model_settings.config", model_settings)
+        z.writestr("Metadata/project_settings.config", json.dumps(project, indent=4))
+    return buf.getvalue()
+
+
+def _check_bambu(
+    data: bytes,
+    meshes: Sequence[trimesh.Trimesh],
+    slots: dict[int, int],
+    slot_colors: Sequence[str],
+) -> None:
+    """Parse back: every XML part well formed, the components resolve to closed meshes with the
+    written counts, each part carries its filament, and every filament has its colour."""
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        files = {n: z.read(n) for n in z.namelist()}
+    for name, raw in files.items():
+        if name.endswith((".xml", ".rels", ".model", "model_settings.config")):
+            ET.fromstring(raw)
+    root = ET.fromstring(files["3D/3dmodel.model"])
+    if root.get("unit") != "millimeter":
+        raise RuntimeError("3MF check: unit is not millimeter")
+    comps = root.findall("m:resources/m:object/m:components/m:component", NS)
+    if [c.get(f"{{{PROD_NS}}}path") for c in comps] != [OBJECTS_PATH] * len(meshes):
+        raise RuntimeError("3MF check: components do not reference every part")
+    _check_objects(mesh_objects(ET.fromstring(files[OBJECTS_PATH.lstrip("/")])), meshes)
+    cfg = ET.fromstring(files["Metadata/model_settings.config"])
+    extruders = [
+        int(e.get("value", "0")) for e in cfg.iterfind("object/part/metadata[@key='extruder']")
+    ]
+    if extruders != [slots[i] for i in range(len(meshes))]:
+        raise RuntimeError(f"3MF check: part filaments {extruders} != {slots}")
+    colours = json.loads(files["Metadata/project_settings.config"])["filament_colour"]
+    if colours != list(slot_colors) or max(extruders) > len(colours):
+        raise RuntimeError("3MF check: filament colours do not cover every filament")
