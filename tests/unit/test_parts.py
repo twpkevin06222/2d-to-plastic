@@ -1,3 +1,5 @@
+import json
+
 import numpy as np
 import pytest
 import trimesh
@@ -20,7 +22,9 @@ def mesh_glb(m: trimesh.Trimesh) -> bytes:
 def test_split_and_cap_two_boxes() -> None:
     m, labels = two_boxes()
     r = P.build(m, labels, {})
-    assert r.meta == {"n_parts": 2, "all_watertight": True, "all_volumes": True}
+    assert r.meta["n_parts"] == 2 and r.meta["all_watertight"] and r.meta["all_volumes"]
+    assert r.meta["auto_merged"] == [] and r.meta["thin_parts"] == []
+    json.dumps(r.parts)  # plain Python types only
     nodes = [n["name"] for n in glb_json(r.glb)["nodes"] if n["name"].startswith("part_")]
     assert nodes == ["part_000", "part_001"]
     scene = trimesh.load(__import__("io").BytesIO(r.glb), file_type="glb", process=False)
@@ -117,3 +121,46 @@ def test_click_carves_a_new_part(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     # the existing parts keep their colours
     assert {p["color"] for p in base.parts} <= {p["color"] for p in r.parts}
+
+
+def cup() -> tuple[trimesh.Trimesh, np.ndarray]:
+    """An open-top box cup (2 x 2 x 2, walls 0.2); label 1 = its inner surface."""
+    import manifold3d as m3
+
+    outer = m3.Manifold.cube((2, 2, 2), center=True)
+    hole = m3.Manifold.cube((1.6, 1.6, 2), center=True).translate((0, 0, 0.2 + 0.001))
+    out = (outer - hole).to_mesh()
+    m = trimesh.Trimesh(np.asarray(out.vert_properties)[:, :3], out.tri_verts)
+    c = m.triangles_center
+    inner = (
+        (np.abs(c[:, 0]) < 0.81) & (np.abs(c[:, 1]) < 0.81) & (c[:, 2] > -0.81) & (c[:, 2] < 0.99)
+    )
+    return m, inner.astype(np.int64)
+
+
+def test_inside_out_part_is_merged_into_its_neighbour() -> None:
+    m, labels = cup()
+    assert m.is_volume and 0 < labels.sum() < len(labels)
+    r = P.build(m, labels, {})
+    assert r.meta["n_parts"] == 1 and r.meta["all_volumes"]
+    assert r.meta["auto_merged"] == [{"faces": int(labels.sum()), "reason": "inside_out"}]
+    assert r.parts[0]["volume_m3"] == pytest.approx(m.volume, rel=1e-6)
+
+
+def test_thin_part_is_flagged() -> None:
+    m = trimesh.creation.icosphere(subdivisions=5, radius=0.05)  # 5 cm sphere, GLB metres
+    patch = (m.triangles_center[:, 2] > 0.049).astype(np.int64)  # a 1 mm-high spherical cap
+    r = P.build(m, patch, {})  # closes into a lens about 0.5 mm thick on average
+    thin = [p for p in r.parts if p["thin"]]
+    assert len(thin) == 1 and thin[0]["faces"] == int(patch.sum())
+    assert r.meta["thin_parts"] == [thin[0]["id"]] and r.meta["all_volumes"]
+
+
+def test_flat_patch_closes_to_nothing_and_is_merged() -> None:
+    m = trimesh.creation.box((0.1, 0.1, 0.1)).subdivide().subdivide()
+    c = m.triangles_center
+    patch = ((c[:, 2] > 0.049) & (np.abs(c[:, 0]) < 0.03) & (np.abs(c[:, 1]) < 0.03)).astype(
+        np.int64
+    )
+    r = P.build(m, patch, {})
+    assert r.meta["n_parts"] == 1 and r.meta["auto_merged"][0]["faces"] == int(patch.sum())

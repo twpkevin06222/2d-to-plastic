@@ -34,6 +34,9 @@ from img2print.mesh.repair import close_holes
 PALETTE = ["#4E79A7", "#F28E2B", "#E15759", "#76B7B2", "#59A14F",
            "#EDC948", "#B07AA1", "#FF9DA7", "#9C755F", "#BAB0AC"]  # fmt: skip
 Report = Callable[[float, str], None]
+# A part whose volume / surface area is under this is a thin shell (a decal or grille patch
+# closed across its own boundary); it is kept but flagged. GLB metres.
+THIN_M = 0.001
 
 
 @dataclass
@@ -163,6 +166,55 @@ def build(
     colors: dict[int, str],
     report: Report | None = None,
 ) -> PartsResult:
+    """Split into closed parts; merge any part that does not close into a valid volume into
+    its largest neighbour, and split again, until all are valid or cannot merge further.
+
+    Invalid parts are surfaces that only close inside out (a mug's inner wall closed at its
+    rim is the cavity, negative volume) or not at all; a 3MF volume must be a solid. Applies
+    to merge_parts and reassign too, so an edit can be partly undone: meta["auto_merged"]
+    says so.
+    """
+    adjacency = np.asarray(mesh.face_adjacency, np.int64)
+    merged: list[dict[str, Any]] = []
+    while True:
+        result = _split(mesh, labels, colors, report)
+        labels = np.asarray(result.labels, np.int64)
+        colors = {p["id"]: p["color"] for p in result.parts}
+        # one merge per pass, smallest invalid part first: two invalid neighbours could
+        # otherwise swap into each other forever
+        moves = [
+            (p, _largest_neighbour(labels, adjacency, p["id"]))
+            for p in sorted(result.parts, key=lambda p: p["faces"])
+            if not p["valid_volume"]
+        ]
+        move = next(((p, j) for p, j in moves if j is not None), None)
+        if move is None:
+            break
+        part, into = move
+        labels[labels == part["id"]] = into
+        reason = "inside_out" if part["watertight"] else "not_watertight"
+        merged.append({"faces": part["faces"], "reason": reason})
+    result.meta["auto_merged"] = merged
+    return result
+
+
+def _largest_neighbour(
+    labels: NDArray[np.int64], adjacency: NDArray[np.int64], i: int
+) -> int | None:
+    a, b = labels[adjacency[:, 0]], labels[adjacency[:, 1]]
+    nb = np.concatenate([b[(a == i) & (b != i)], a[(b == i) & (a != i)]])
+    if len(nb) == 0:
+        return None
+    nb = np.unique(nb)
+    return int(nb[np.argmax(np.bincount(labels)[nb])])
+
+
+def _split(
+    mesh: trimesh.Trimesh,
+    labels: NDArray[np.int64],
+    colors: dict[int, str],
+    report: Report | None,
+) -> PartsResult:
     """Compact labels, split into closed parts, write the parts GLB and the part table."""
     labels, mapping = compact(labels)
     colors = {mapping[o]: c for o, c in colors.items() if o in mapping}
@@ -180,6 +232,8 @@ def build(
         scene.add_geometry(part, node_name=name, geom_name=name)
         extras[name] = {"part_id": i, "color": color, "cap_faces": np.flatnonzero(caps).tolist()}
         lo, hi = part.bounds
+        volume = float(part.volume) if part.is_watertight else None
+        valid = bool(part.is_volume) and (volume or 0) > 0
         parts.append({
             "id": i,
             "name": name,
@@ -190,7 +244,9 @@ def build(
             "bbox_m": {"min": lo.tolist(), "max": hi.tolist()},
             "watertight": bool(part.is_watertight),
             "is_volume": bool(part.is_volume),
-            "volume_m3": float(part.volume) if part.is_watertight else None,
+            "volume_m3": volume,
+            "valid_volume": valid,
+            "thin": bool(valid and (volume or 0) / sub.area < THIN_M),
         })  # fmt: skip
     if report:
         report(1.0, "done")
@@ -200,7 +256,8 @@ def build(
         "all_watertight": all(p["watertight"] for p in parts),
         # A closed part can still be inside out (an inner surface, such as a mug's inner wall,
         # capped at its rim), which a 3MF volume cannot be.
-        "all_volumes": all(p["is_volume"] and (p["volume_m3"] or 0) > 0 for p in parts),
+        "all_volumes": all(p["valid_volume"] for p in parts),
+        "thin_parts": [p["id"] for p in parts if p["thin"]],
     }
     return PartsResult(glb, parts, labels.tolist(), meta)
 

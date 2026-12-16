@@ -250,7 +250,7 @@ faces). P3-SAM auto, seed 42, `prompt_bs=8`: 15 – 16 s per mesh, including loa
 
 | Mesh | Parts | Notes |
 |---|---|---|
-| mug | 4 | outer shell, **inner wall**, handle, a small rim piece |
+| mug | 4 -> 3 | outer shell, **inner wall** (auto-merged into the shell), handle, rim piece |
 | toy car | 14 | body, 4 wheels + hubs, steering wheel, column, seat, grille, rear |
 | rubber duck | 2 | head, body (the spike's 20k-face mesh gave 7) |
 
@@ -267,8 +267,12 @@ faces). P3-SAM auto, seed 42, `prompt_bs=8`: 15 – 16 s per mesh, including loa
   inside out (−202 cm³, `is_volume` false); the outer shell part, capped across the opening,
   holds +240 cm³. Small surface patches (decals, a grille) close into thin lens shapes
   (toy car grille 0.47 cm³). The parts JSON reports `is_volume` and `volume_m3` per part and
-  `all_volumes` overall. Open decision: multi-volume 3MF from capped parts, or keep the one
-  watertight mesh + per-face labels (returned as `labels`) for a per-triangle paint export.
+  `all_volumes` overall. **Decision (2026-12-16): keep separate volumes.** A part that does
+  not close into a valid volume is merged into its largest neighbouring part and the parts are
+  rebuilt (`meta.auto_merged`); the mug's inner wall merges into its shell (4 -> 3 parts, all
+  valid). A perfectly flat patch closes to zero volume, so it is merged too. Curved patches
+  that close into slivers stay, flagged in `meta.thin_parts` (volume / area < 1 mm): the
+  mug's rim piece and three toy car parts (0.5 - 0.9 mm mean thickness).
 - **PartField** (`n_parts` given): toy car into 6 parts in 29 s (subprocess, decimated to 100k
   faces, labels mapped back by nearest centroid); all 6 parts valid volumes.
 
