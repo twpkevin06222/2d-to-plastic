@@ -201,6 +201,26 @@ internal BiRefNet, which an RGBA input skips; transformers 5.27.1 works for BiRe
 - Times above; the first generation of a process is ~15 s slower (warm-up; likely the Triton
   JIT of the sparse attention kernels).
 
+#### Generate stage runs (`stages/generate.py`, 2026-12-16)
+
+Input: the segment stage's cutouts (`outputs/segment/<name>/cutout.png`, 518 px). Seed 42,
+default steps (50 dense / 30 sparse-512 / 15 sparse-1024), CFG 7.0. One process, model loaded
+once (13.6 s), runs in the order listed, so only the first run includes the warm-up. Time is
+`pipe(...)` alone; decimation to 1 M faces (pymeshlab quadric) comes on top. Peak VRAM is the
+allocator peak including the 6.25 GB of resident weights. All six fit in 32 GB; none OOMed.
+
+| Object | Res | Time | Peak VRAM | Raw faces | Faces after decimation |
+|---|---|---|---|---|---|
+| mug | 512 | 37.1 s (first call) | 22.61 GB | 3,081,812 | 1,000,000 |
+| toy car | 512 | 23.4 s | 20.05 GB | 997,390 | 997,390 (not decimated) |
+| rubber duck | 512 | 31.4 s | 21.74 GB | 2,029,738 | 1,000,000 |
+| mug | 1024 | 126.6 s | 22.61 GB | 12,193,300 | 1,000,000 |
+| toy car | 1024 | 70.9 s | 20.05 GB | 4,104,894 | 1,000,000 |
+| rubber duck | 1024 | 96.7 s | 21.74 GB | 8,027,404 | 1,000,000 |
+
+All six outputs are watertight after decimation, upright along +Y, and match the photo's view.
+The 1024 peak equals the 512 peak: the sparse-1024 phase stays below the dense/sparse-512 peak.
+
 ### P3-SAM
 
 - Install: path imports only (`P3-SAM`, `P3-SAM/demo`, `XPart/partgen` on `sys.path`; the

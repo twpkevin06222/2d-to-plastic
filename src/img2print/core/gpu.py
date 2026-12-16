@@ -29,6 +29,7 @@ async def gpu_job(name: str = "gpu job") -> AsyncIterator[None]:
     async with _gpu_lock:
         cuda = torch.cuda.is_available()
         if cuda:
+            torch.cuda.init()  # type: ignore[no-untyped-call]  # resetting stats before CUDA is initialised raises
             torch.cuda.reset_peak_memory_stats(_device())
         t0 = time.perf_counter()
         try:
