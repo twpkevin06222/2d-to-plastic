@@ -3,6 +3,8 @@ name = "img2print"
 version = "0.1.0"
 description = "Photo to multi-colour, print-ready Bambu 3MF."
 requires-python = "==3.12.*"
+license = "CC-BY-NC-4.0"
+license-files = ["LICENSE"]
 dependencies = [
     "torch==2.14.1",
     "torchvision==0.29.1",
@@ -158,3 +160,8 @@ strict = true
 [[tool.mypy.overrides]]
 module = ["trimesh.*", "pymeshlab.*", "manifold3d.*", "scipy.*", "sam3.*", "direct3d_s2.*"]
 ignore_missing_imports = true
+
+# trimesh ships partial, inconsistent hints (load -> Geometry, untyped helpers); treat it as Any.
+[[tool.mypy.overrides]]
+module = ["trimesh", "trimesh.*"]
+follow_imports = "skip"

@@ -66,9 +66,17 @@ tests/           unit/, integration/ (GPU), fixtures/ (photos, cutouts, meshes)
 docs/            compat.md (versions, install notes, licences), 3mf-notes.md
 ```
 
-## Licences
+## Licence
 
-This repository's own code has no licence yet. The models have their own terms, summarised
-in [docs/compat.md](docs/compat.md#licences). In short: SAM 3, BiRefNet and Direct3D-S2 allow
-commercial use. **P3-SAM and PartField are non-commercial in practice**, and P3-SAM's licence
-does not apply in the EU, UK or South Korea.
+Copyright (c) 2026 twpkevin06222.
+
+This repository's own code and documentation are licensed under
+[Creative Commons Attribution-NonCommercial 4.0 International (CC BY-NC 4.0)](https://creativecommons.org/licenses/by-nc/4.0/);
+the full text is in [LICENSE](LICENSE). You may share and adapt it with attribution, for
+non-commercial purposes only.
+
+The licence does not cover `third_party/` (git submodules) or the model weights: those keep
+their own terms, summarised in [docs/compat.md](docs/compat.md#licences). In short: SAM 3,
+BiRefNet and Direct3D-S2 allow commercial use. **P3-SAM and PartField are non-commercial in
+practice**, and P3-SAM's licence does not apply in the EU, UK or South Korea. The fixture
+photos are public domain / CC0 ([sources](tests/fixtures/images/LICENSES.md)).
