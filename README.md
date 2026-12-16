@@ -15,11 +15,10 @@ photo ─► segment ─► generate ─► postprocess ─► parts ─► expo
 Each stage is a stateless API call: the browser keeps the intermediate files and sends them to
 the next stage. Single user, single GPU, runs locally.
 
-**Status:** the backend pipeline runs end to end over HTTP: `POST /api/segment`, `/api/generate`
-(NDJSON stream), `/api/postprocess`, `/api/parts` (NDJSON), `/api/parts/merge`,
-`/api/parts/reassign` and `/api/export`; see http://localhost:8000/docs after `make dev`. Every
-model runs on the target stack, see [docs/compat.md](docs/compat.md). The frontend is not
-written yet.
+**Status:** the pipeline runs end to end in the browser: upload and segment, generate, print
+prep, parts and colours, export to Bambu 3MF / 3MF / STL. The API is documented at
+http://localhost:8000/docs after `make dev`. Every model runs on the target stack, see
+[docs/compat.md](docs/compat.md).
 
 ## Requirements
 
@@ -54,6 +53,8 @@ revision-pinned download commands are in [docs/compat.md](docs/compat.md#reprodu
 | `make test-gpu` | GPU integration tests |
 | `make lint` | `ruff check`, `ruff format --check`, `mypy src` |
 | `make fmt` | auto-fix lint and format |
+| `cd frontend && npm install && npm run dev` | web UI on http://localhost:5173 (proxies `/api` to :8000; run `make dev` too) |
+| `cd frontend && npm test` / `npm run lint` / `npm run build` | frontend unit tests, lint, production build |
 
 Run one model end to end on the test fixtures, e.g. `uv run python -m scripts.spike.sam3`
 (`sam3`, `birefnet`, `direct3d_s2`, `p3sam`, `partfield`). Run them as modules, not as files.
