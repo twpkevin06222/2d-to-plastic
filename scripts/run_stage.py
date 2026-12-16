@@ -5,6 +5,8 @@ uv run python scripts/run_stage.py segment --image x.jpg --point 250,300,1 --poi
 uv run python scripts/run_stage.py segment --image x.jpg --out out/          # auto
 uv run python scripts/run_stage.py generate --image out/cutout.png --resolution 512 --out out/
 uv run python scripts/run_stage.py postprocess --glb out/mesh.glb --height-mm 80 --out out/
+uv run python scripts/run_stage.py parts --glb out/print.glb --out out/              # P3-SAM auto
+uv run python scripts/run_stage.py parts --glb out/parts.glb --point 0.01,0.03,0.02 --out o/
 """
 
 import argparse
@@ -17,6 +19,7 @@ from PIL import Image
 
 from img2print.core.gpu import gpu_job
 from img2print.stages.generate import generate
+from img2print.stages.parts import segment_parts
 from img2print.stages.postprocess import PostprocessOptions, postprocess
 from img2print.stages.segment import SegmentPrompt, segment
 
@@ -79,6 +82,23 @@ def run_postprocess(args: argparse.Namespace) -> None:
     print(json.dumps(r.report | {"thin_wall": thin | {"face_indices": len(thin["face_indices"])}}))
 
 
+def run_parts(args: argparse.Namespace) -> None:
+    r = segment_parts(
+        Path(args.glb).read_bytes(),
+        "click" if args.point else "auto",
+        points=args.point,
+        n_parts=args.n_parts,
+        seed=args.seed,
+        report=report,
+        granularity=args.granularity,
+    )
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "parts.glb").write_bytes(r.glb)
+    (out / "parts.json").write_text(json.dumps({"meta": r.meta, "parts": r.parts}, indent=2))
+    print(json.dumps(r.meta), "->", out)
+
+
 async def on_gpu(args: argparse.Namespace) -> None:
     async with gpu_job(args.stage):  # the same lock and worker thread the API uses
         await anyio.to_thread.run_sync(args.fn, args)
@@ -113,6 +133,14 @@ def main() -> None:
     pp.add_argument("--smooth", type=int, default=0)
     pp.add_argument("--out", required=True)
     pp.set_defaults(fn=run_postprocess)
+    pa = sub.add_parser("parts")
+    pa.add_argument("--glb", required=True, help="print.glb, or a parts.glb to refine")
+    pa.add_argument("--point", type=floats, action="append", help="x,y,z (GLB metres): click")
+    pa.add_argument("--n-parts", type=int, help="auto mode with PartField instead of P3-SAM")
+    pa.add_argument("--granularity", choices=("small", "medium", "large"), help="click mask size")
+    pa.add_argument("--seed", type=int, default=42)
+    pa.add_argument("--out", required=True)
+    pa.set_defaults(fn=run_parts)
     args = p.parse_args()
     if args.stage == "postprocess":
         args.fn(args)  # CPU only: no GPU lock

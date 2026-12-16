@@ -243,6 +243,39 @@ The 1024 peak equals the 512 peak: the sparse-1024 phase stays below the dense/s
 - **VRAM is set by `prompt_bs`, not mesh size**: 8 → 12.3 GB, 16 → 23.9 GB, 32 (default) →
   OOM (asked for ~9.3 GB more at 22 GB used). Same 14 s on a 474k-face demo mesh at 8 or 16.
 
+#### Parts stage findings (`stages/parts.py`, 2026-12-16)
+
+Inputs: the postprocess outputs at 512 (`outputs/postprocess/<name>_512/print.glb`, ~300k
+faces). P3-SAM auto, seed 42, `prompt_bs=8`: 15 – 16 s per mesh, including load.
+
+| Mesh | Parts | Notes |
+|---|---|---|
+| mug | 4 -> 3 | outer shell, **inner wall** (auto-merged into the shell), handle, rim piece |
+| toy car | 14 | body, 4 wheels + hubs, steering wheel, column, seat, grille, rear |
+| rubber duck | 2 | head, body (the spike's 20k-face mesh gave 7) |
+
+- **Click prompts**: `get_feat` rewrites its point array in place (Sonata's transform
+  recentres it, up to 0.53 units here), and the mask head expects prompts in that rewritten
+  frame. The adapter snaps each click to its nearest sample and prompts with that sample's
+  coordinates after `get_feat`. Normalising clicks separately gave masks that missed the
+  click: on 28 test clicks the IoU with the auto part under the click was 0.04; snapped, 0.84
+  (26/28 above 0.5) with the best-predicted-IoU mask, 0.89 with the best of the three.
+- **Closing parts**: every part of all three meshes closes (`all_watertight`), once
+  `meshing_close_holes` runs with `selfintersection=False` (with the check on, 5 – 20 faces
+  per part stayed open). But a closed part is not always a valid volume: P3-SAM made the
+  mug's **inner wall** a part, and closing an inner surface at its rim gives the cavity,
+  inside out (−202 cm³, `is_volume` false); the outer shell part, capped across the opening,
+  holds +240 cm³. Small surface patches (decals, a grille) close into thin lens shapes
+  (toy car grille 0.47 cm³). The parts JSON reports `is_volume` and `volume_m3` per part and
+  `all_volumes` overall. **Decision (2026-12-16): keep separate volumes.** A part that does
+  not close into a valid volume is merged into its largest neighbouring part and the parts are
+  rebuilt (`meta.auto_merged`); the mug's inner wall merges into its shell (4 -> 3 parts, all
+  valid). A perfectly flat patch closes to zero volume, so it is merged too. Curved patches
+  that close into slivers stay, flagged in `meta.thin_parts` (volume / area < 1 mm): the
+  mug's rim piece and three toy car parts (0.5 - 0.9 mm mean thickness).
+- **PartField** (`n_parts` given): toy car into 6 parts in 29 s (subprocess, decimated to 100k
+  faces, labels mapped back by nearest centroid); all 6 parts valid volumes.
+
 ### PartField
 
 - Install: path import (`third_party/PartField` on `sys.path`). CUDA dep: torch-scatter only
