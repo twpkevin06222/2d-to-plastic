@@ -2,7 +2,8 @@
 
 A stage is a plain function `fn(report) -> dict` that runs in a worker thread and calls
 `report(pct, msg)`. The stream yields `{"type":"progress",...}` lines, then exactly one
-`{"type":"result",...}` or `{"type":"error",...}` line.
+`{"type":"result",...}` or `{"type":"error",...}` line. A GPU stage that has to queue for the
+GPU lock first yields `{"type":"progress","msg":"waiting for GPU",...}`.
 """
 
 import json
@@ -17,7 +18,7 @@ import anyio.to_thread
 import torch
 from fastapi.responses import StreamingResponse
 
-from img2print.core.gpu import gpu_job, vram_info
+from img2print.core.gpu import busy, gpu_job, vram_info
 
 log = logging.getLogger(__name__)
 
@@ -42,6 +43,15 @@ async def stream_events(stage: str, fn: Stage, *, gpu: bool = False) -> AsyncIte
         async with send:
             try:
                 if gpu:
+                    if busy():
+                        await send.send(
+                            {
+                                "type": "progress",
+                                "stage": stage,
+                                "pct": 0.0,
+                                "msg": "waiting for GPU",
+                            }
+                        )
                     async with gpu_job(stage):
                         result = await anyio.to_thread.run_sync(fn, report)
                 else:
@@ -67,4 +77,5 @@ def error_event(stage: str, exc: Exception) -> dict[str, Any]:
             "message": str(exc),
             "vram": vram_info(),
         }
-    return {"type": "error", "stage": stage, "code": "internal_error", "message": str(exc)}
+    code = "invalid_input" if isinstance(exc, ValueError) else "internal_error"
+    return {"type": "error", "stage": stage, "code": code, "message": str(exc)}

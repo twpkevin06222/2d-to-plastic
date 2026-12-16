@@ -15,9 +15,11 @@ photo ─► segment ─► generate ─► postprocess ─► parts ─► expo
 Each stage is a stateless API call: the browser keeps the intermediate files and sends them to
 the next stage. Single user, single GPU, runs locally.
 
-**Status:** early. The backend skeleton (`GET /api/health`) and a feasibility spike exist: every
-model above runs on the target stack, see [docs/compat.md](docs/compat.md). The pipeline
-stages and the frontend are not written yet.
+**Status:** the backend pipeline runs end to end over HTTP: `POST /api/segment`, `/api/generate`
+(NDJSON stream), `/api/postprocess`, `/api/parts` (NDJSON), `/api/parts/merge`,
+`/api/parts/reassign` and `/api/export`; see http://localhost:8000/docs after `make dev`. Every
+model runs on the target stack, see [docs/compat.md](docs/compat.md). The frontend is not
+written yet.
 
 ## Requirements
 

@@ -42,7 +42,7 @@ async def test_exception_becomes_one_error_event() -> None:
     _, events = await run_stage(stage)
     assert [e["type"] for e in events] == ["progress", "error"]
     assert finals(events) == [
-        {"type": "error", "stage": "test", "code": "internal_error", "message": "bad mesh"}
+        {"type": "error", "stage": "test", "code": "invalid_input", "message": "bad mesh"}
     ]
 
 

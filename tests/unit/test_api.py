@@ -1,0 +1,248 @@
+"""HTTP layer with the stage functions replaced by fast fakes."""
+
+import asyncio
+import base64
+import io
+import json
+import struct
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from PIL import Image
+
+from img2print.api import routes
+from img2print.api.app import app
+from img2print.config import get_settings
+from img2print.core import gpu
+from img2print.stages.export_3mf import ExportResult
+from img2print.stages.generate import GenerateResult
+from img2print.stages.parts import PartsResult
+from img2print.stages.postprocess import PostprocessResult
+from img2print.stages.segment import Candidate, SegmentResult
+
+GLB = struct.pack("<4sII", b"glTF", 2, 12)  # header-only GLB; the fakes never parse it
+OUT_GLB = struct.pack("<4sII", b"glTF", 2, 12) + b"out"
+
+
+def png(mode: str = "RGBA", fmt: str = "PNG") -> bytes:
+    buf = io.BytesIO()
+    Image.new(mode, (4, 4)).save(buf, fmt)
+    return buf.getvalue()
+
+
+def parts_result() -> PartsResult:
+    return PartsResult(OUT_GLB, [{"id": 0, "faces": 1}], [0], {"n_parts": 1})
+
+
+@pytest.fixture(autouse=True)
+def fakes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
+    monkeypatch.setenv("IMG2PRINT_OUTPUT_DIR", str(tmp_path / "out"))
+    monkeypatch.setenv("IMG2PRINT_MAX_UPLOAD_MB", "1")
+    get_settings.cache_clear()
+
+    def generate(img: Image.Image, report: Any, *args: Any) -> GenerateResult:
+        report(0.1, "sampling")
+        report(0.9, "decoding")
+        return GenerateResult(OUT_GLB, {"faces": 1, "args": list(args)})
+
+    def segment_parts(glb: bytes, mode: str, **kw: Any) -> PartsResult:
+        kw["report"](0.5, "finding parts")
+        return parts_result()
+
+    monkeypatch.setattr(
+        routes,
+        "segment",
+        lambda img, prompt, report: SegmentResult(
+            png(), png("L"), [Candidate(png("L"), 0.9)], 0, (0, 0, 4, 4), 1.0, {"width": 4}
+        ),
+    )
+    monkeypatch.setattr(routes, "generate", generate)
+    monkeypatch.setattr(
+        routes.pp, "postprocess", lambda glb, opts, report: PostprocessResult(OUT_GLB, {"ok": 1})
+    )
+    monkeypatch.setattr(routes, "segment_parts", segment_parts)
+    monkeypatch.setattr(routes, "merge_parts", lambda glb, ids: parts_result())
+    monkeypatch.setattr(routes, "reassign", lambda glb, faces, part: parts_result())
+    monkeypatch.setattr(
+        routes, "export", lambda glb, *a: ExportResult(b"3MF!", "3mf", ["4 slots"], {"parts": 1})
+    )
+    yield
+    get_settings.cache_clear()
+
+
+async def post(
+    path: str, file: bytes, options: dict[str, Any] | str | None = None, **kw: Any
+) -> httpx.Response:
+    data = (
+        {}
+        if options is None
+        else {"options": options if isinstance(options, str) else json.dumps(options)}
+    )
+    field = "image" if path in ("/api/segment", "/api/generate") else "glb"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+        return await c.post(path, files={field: ("in", file)}, data=data, **kw)
+
+
+def events(r: httpx.Response) -> list[dict[str, Any]]:
+    assert r.headers["content-type"] == "application/x-ndjson"
+    return [json.loads(line) for line in r.text.splitlines()]
+
+
+async def test_segment() -> None:
+    r = await post("/api/segment", png("RGB", "JPEG"), {"text": "mug"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert base64.b64decode(body["cutout_png"]) == png()
+    assert body["chosen"] == 0 and body["candidates"][0]["score"] == 0.9
+    assert body["run_dir"] is None
+
+
+async def test_generate_streams_progress_then_result() -> None:
+    r = await post("/api/generate", png(), {"resolution": 1024, "seed": 7})
+    ev = events(r)
+    assert [e["type"] for e in ev] == ["progress", "progress", "result"]
+    assert [e["msg"] for e in ev[:2]] == ["sampling", "decoding"]
+    assert base64.b64decode(ev[-1]["data"]["glb"]) == OUT_GLB
+    assert ev[-1]["data"]["meta"]["args"] == [1024, 50, 7.0, 7]
+
+
+async def test_postprocess() -> None:
+    r = await post("/api/postprocess", GLB, {"target_height_mm": 80})
+    assert r.status_code == 200, r.text
+    assert r.json()["report"] == {"ok": 1}
+
+
+async def test_parts_stream() -> None:
+    ev = events(await post("/api/parts", GLB, {"mode": "auto"}))
+    assert [e["type"] for e in ev] == ["progress", "result"]
+    assert ev[-1]["data"]["parts"] == [{"id": 0, "faces": 1}]
+
+
+@pytest.mark.parametrize(("path", "options"), [
+    ("/api/parts/merge", {"part_ids": [0, 1]}),
+    ("/api/parts/reassign", {"face_ids": [3], "part_id": 1}),
+])  # fmt: skip
+async def test_parts_edits(path: str, options: dict[str, Any]) -> None:
+    r = await post(path, GLB, options)
+    assert r.status_code == 200, r.text
+    assert base64.b64decode(r.json()["glb"]) == OUT_GLB
+
+
+async def test_export_is_a_download() -> None:
+    r = await post("/api/export", GLB, {"colors": {"0": "#F5C518"}, "fmt": "bambu_3mf"})
+    assert r.status_code == 200
+    assert r.content == b"3MF!"
+    assert r.headers["content-type"] == "model/3mf"
+    assert r.headers["content-disposition"] == 'attachment; filename="model.3mf"'
+    assert json.loads(r.headers["x-export-warnings"]) == ["4 slots"]
+
+
+async def test_upload_over_limit_is_413() -> None:
+    big = GLB + b"\0" * 2**20  # just over the 1 MB test limit
+    assert (await post("/api/postprocess", big)).status_code == 413
+    huge = GLB + b"\0" * 3 * 2**20  # rejected on Content-Length before parsing
+    assert (await post("/api/postprocess", huge)).status_code == 413
+
+
+@pytest.mark.parametrize("bad", [b"", b"PK\x03\x04 a zip", struct.pack("<4sII", b"glTF", 2, 99)])
+async def test_bad_glb_is_415(bad: bytes) -> None:
+    for path in ("/api/postprocess", "/api/parts", "/api/export"):
+        assert (await post(path, bad)).status_code == 415
+
+
+async def test_bad_image_is_415() -> None:
+    assert (await post("/api/segment", b"GIF89a....")).status_code == 415
+    assert (await post("/api/generate", png(fmt="GIF"))).status_code == 415
+
+
+@pytest.mark.parametrize("options", ["not json", {"resolution": 768}, {"bogus": 1}])
+async def test_bad_options_are_422(options: Any) -> None:
+    assert (await post("/api/generate", png(), options)).status_code == 422
+
+
+@pytest.mark.parametrize(("exc", "code"), [
+    (RuntimeError("boom"), "internal_error"),
+    (ValueError("input must be RGBA"), "invalid_input"),
+])  # fmt: skip
+async def test_stage_exception_is_error_event(
+    exc: Exception, code: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def failing(img: Any, report: Any, *a: Any) -> None:
+        report(0.1, "sampling")
+        raise exc
+
+    monkeypatch.setattr(routes, "generate", failing)
+    ev = events(await post("/api/generate", png()))
+    assert [e["type"] for e in ev] == ["progress", "error"]
+    assert ev[-1]["code"] == code and ev[-1]["message"] == str(exc)
+
+
+async def test_json_stage_value_error_is_422(monkeypatch: pytest.MonkeyPatch) -> None:
+    def failing(*a: Any) -> None:
+        raise ValueError("need two or more existing part ids")
+
+    monkeypatch.setattr(routes, "merge_parts", failing)
+    r = await post("/api/parts/merge", GLB, {"part_ids": [0, 9]})
+    assert r.status_code == 422
+    assert r.json()["detail"]["code"] == "invalid_input"
+
+
+async def test_busy_gpu_queues_with_waiting_event(monkeypatch: pytest.MonkeyPatch) -> None:
+    lock = asyncio.Lock()
+    monkeypatch.setattr(gpu, "_gpu_lock", lock)
+    await lock.acquire()
+    request = asyncio.create_task(post("/api/generate", png()))
+    await asyncio.sleep(0.1)
+    assert not request.done()  # queued, not rejected
+    lock.release()
+    ev = events(await request)
+    assert ev[0] == {"type": "progress", "stage": "generate", "pct": 0.0, "msg": "waiting for GPU"}
+    assert [e["type"] for e in ev] == ["progress", "progress", "progress", "result"]
+
+
+async def test_save_outputs_into_one_run_folder(tmp_path: Path) -> None:
+    opts = {"save_outputs": True, "run_id": "duck-1"}
+    seg = await post("/api/segment", png("RGB", "JPEG"), opts)
+    gen = events(await post("/api/generate", png(), opts))[-1]["data"]
+    exp = await post("/api/export", GLB, opts)
+    run = tmp_path / "out" / "duck-1"
+    assert seg.json()["run_dir"] == gen["run_dir"] == exp.headers["x-run-dir"] == str(run)
+    assert sorted(p.name for p in run.iterdir()) == [
+        "export_input.glb", "export_meta.json", "export_model.3mf", "export_options.json",
+        "generate_input.png", "generate_mesh.glb", "generate_meta.json", "generate_options.json",
+        "segment_cutout.png", "segment_input.jpg", "segment_mask.png", "segment_meta.json",
+        "segment_options.json",
+    ]  # fmt: skip
+    assert json.loads((run / "generate_options.json").read_text())["run_id"] == "duck-1"
+    assert (run / "generate_mesh.glb").read_bytes() == OUT_GLB
+
+
+async def test_run_id_cannot_escape_output_dir() -> None:
+    r = await post("/api/postprocess", GLB, {"save_outputs": True, "run_id": "../x"})
+    assert r.status_code == 422
+
+
+async def test_cors_only_for_vite_dev_server() -> None:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+        for origin, allowed in [("http://localhost:5173", True), ("http://evil.test", False)]:
+            r = await c.options(
+                "/api/export",
+                headers={"Origin": origin, "Access-Control-Request-Method": "POST"},
+            )
+            assert (r.headers.get("access-control-allow-origin") == origin) == allowed
+
+
+async def test_openapi_documents_ndjson_events() -> None:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+        spec = (await c.get("/openapi.json")).json()
+        assert (await c.get("/docs")).status_code == 200
+    content = spec["paths"]["/api/parts"]["post"]["responses"]["200"]["content"]
+    refs = {v["$ref"] for v in content["application/x-ndjson"]["schema"]["oneOf"]}
+    assert refs == {
+        f"#/components/schemas/{n}" for n in ("ProgressEvent", "PartsResultEvent", "ErrorEvent")
+    }
+    assert {"ProgressEvent", "ErrorEvent", "PartsData", "SegmentOptions"} <= set(
+        spec["components"]["schemas"]
+    )
