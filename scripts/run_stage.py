@@ -7,6 +7,7 @@ uv run python scripts/run_stage.py generate --image out/cutout.png --resolution 
 uv run python scripts/run_stage.py postprocess --glb out/mesh.glb --height-mm 80 --out out/
 uv run python scripts/run_stage.py parts --glb out/print.glb --out out/              # P3-SAM auto
 uv run python scripts/run_stage.py parts --glb out/parts.glb --point 0.01,0.03,0.02 --out o/
+uv run python scripts/run_stage.py export --glb out/parts.glb --color 0=#1A1A1A --out out/
 """
 
 import argparse
@@ -18,6 +19,7 @@ import anyio.to_thread
 from PIL import Image
 
 from img2print.core.gpu import gpu_job
+from img2print.stages.export_3mf import export
 from img2print.stages.generate import generate
 from img2print.stages.parts import segment_parts
 from img2print.stages.postprocess import PostprocessOptions, postprocess
@@ -99,6 +101,23 @@ def run_parts(args: argparse.Namespace) -> None:
     print(json.dumps(r.meta), "->", out)
 
 
+def part_color(s: str) -> tuple[int, str]:
+    part, _, color = s.partition("=")
+    return int(part), color
+
+
+def run_export(args: argparse.Namespace) -> None:
+    r = export(Path(args.glb).read_bytes(), dict(args.color or []), fmt=args.format)
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / f"model.{r.filename_ext}").write_bytes(r.data)
+    meta = r.meta | {"warnings": r.warnings}
+    (out / "export.json").write_text(json.dumps(meta, indent=2))
+    for w in r.warnings:
+        print("warning:", w)
+    print(json.dumps(meta), "->", out / f"model.{r.filename_ext}")
+
+
 async def on_gpu(args: argparse.Namespace) -> None:
     async with gpu_job(args.stage):  # the same lock and worker thread the API uses
         await anyio.to_thread.run_sync(args.fn, args)
@@ -141,8 +160,20 @@ def main() -> None:
     pa.add_argument("--seed", type=int, default=42)
     pa.add_argument("--out", required=True)
     pa.set_defaults(fn=run_parts)
+
+    ex = sub.add_parser("export")
+    ex.add_argument("--glb", required=True, help="parts.glb from the parts stage")
+    ex.add_argument("--format", choices=("bambu_3mf", "3mf", "stl"), default="bambu_3mf")
+    ex.add_argument(
+        "--color",
+        type=part_color,
+        action="append",
+        help="PART=#RRGGBB, repeatable; parts left out keep their colour from parts.glb",
+    )
+    ex.add_argument("--out", required=True)
+    ex.set_defaults(fn=run_export)
     args = p.parse_args()
-    if args.stage == "postprocess":
+    if args.stage in ("postprocess", "export"):
         args.fn(args)  # CPU only: no GPU lock
     else:
         anyio.run(on_gpu, args)
