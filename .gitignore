@@ -1,0 +1,24 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+outputs/
+node_modules/
+frontend/dist/
+# model weights
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.bin
+*.onnx
+# generated meshes, except test fixtures
+*.glb
+*.3mf
+!tests/fixtures/**/*.glb
+!tests/fixtures/**/*.3mf
+
+# local agent guidance
+CLAUDECODE.md
