@@ -158,3 +158,8 @@ strict = true
 [[tool.mypy.overrides]]
 module = ["trimesh.*", "pymeshlab.*", "manifold3d.*", "scipy.*", "sam3.*", "direct3d_s2.*"]
 ignore_missing_imports = true
+
+# trimesh ships partial, inconsistent hints (load -> Geometry, untyped helpers); treat it as Any.
+[[tool.mypy.overrides]]
+module = ["trimesh", "trimesh.*"]
+follow_imports = "skip"

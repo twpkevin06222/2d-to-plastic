@@ -12,14 +12,13 @@ from dataclasses import dataclass
 from typing import Any, Literal, cast
 
 import numpy as np
-import pymeshlab
 import torch
 import trimesh
-from numpy.typing import NDArray
 from PIL import Image
 
 from img2print.adapters import direct3d_s2
 from img2print.config import get_settings
+from img2print.mesh.repair import decimate
 
 
 @dataclass
@@ -96,13 +95,3 @@ def finish(mesh: trimesh.Trimesh, max_faces: int) -> tuple[bytes, int, dict[str,
     out = trimesh.Trimesh((v - centre) * scale, f, process=False)  # drops any colour/texture
     transform = {"translate": (-centre).tolist(), "scale": scale, "note": "v' = (v + t) * s"}
     return cast(bytes, out.export(file_type="glb")), len(f), transform
-
-
-def decimate(
-    v: NDArray[np.float64], f: NDArray[np.int64], faces: int
-) -> tuple[NDArray[np.float64], NDArray[np.int64]]:
-    ms = pymeshlab.MeshSet()
-    ms.add_mesh(pymeshlab.Mesh(v, f))
-    ms.meshing_decimation_quadric_edge_collapse(targetfacenum=faces, preservetopology=True)
-    m = ms.current_mesh()
-    return m.vertex_matrix(), m.face_matrix()

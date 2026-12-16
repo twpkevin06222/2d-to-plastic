@@ -4,6 +4,7 @@ uv run python scripts/run_stage.py segment --image x.jpg --text "mug" --out out/
 uv run python scripts/run_stage.py segment --image x.jpg --point 250,300,1 --point 9,9,0 --out o/
 uv run python scripts/run_stage.py segment --image x.jpg --out out/          # auto
 uv run python scripts/run_stage.py generate --image out/cutout.png --resolution 512 --out out/
+uv run python scripts/run_stage.py postprocess --glb out/mesh.glb --height-mm 80 --out out/
 """
 
 import argparse
@@ -16,6 +17,7 @@ from PIL import Image
 
 from img2print.core.gpu import gpu_job
 from img2print.stages.generate import generate
+from img2print.stages.postprocess import PostprocessOptions, postprocess
 from img2print.stages.segment import SegmentPrompt, segment
 
 
@@ -59,6 +61,24 @@ def run_generate(args: argparse.Namespace) -> None:
     print(json.dumps(r.meta), "->", out)
 
 
+def run_postprocess(args: argparse.Namespace) -> None:
+    opts = PostprocessOptions(
+        target_height_mm=args.height_mm,
+        target_longest_mm=args.longest_mm,
+        base_cut_mm=args.base_cut_mm,
+        up_axis=args.up_axis,
+        nozzle_mm=args.nozzle_mm,
+        smooth_iterations=args.smooth,
+    )
+    r = postprocess(Path(args.glb).read_bytes(), opts, report)
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "print.glb").write_bytes(r.glb)
+    (out / "report.json").write_text(json.dumps(r.report, indent=2))
+    thin = r.report["thin_wall"]
+    print(json.dumps(r.report | {"thin_wall": thin | {"face_indices": len(thin["face_indices"])}}))
+
+
 async def on_gpu(args: argparse.Namespace) -> None:
     async with gpu_job(args.stage):  # the same lock and worker thread the API uses
         await anyio.to_thread.run_sync(args.fn, args)
@@ -83,8 +103,21 @@ def main() -> None:
     g.add_argument("--seed", type=int)
     g.add_argument("--out", required=True)
     g.set_defaults(fn=run_generate)
+    pp = sub.add_parser("postprocess")
+    pp.add_argument("--glb", required=True)
+    pp.add_argument("--height-mm", type=float)
+    pp.add_argument("--longest-mm", type=float)
+    pp.add_argument("--base-cut-mm", type=float, default=0.0)
+    pp.add_argument("--up-axis", default="+y")
+    pp.add_argument("--nozzle-mm", type=float, default=0.4)
+    pp.add_argument("--smooth", type=int, default=0)
+    pp.add_argument("--out", required=True)
+    pp.set_defaults(fn=run_postprocess)
     args = p.parse_args()
-    anyio.run(on_gpu, args)
+    if args.stage == "postprocess":
+        args.fn(args)  # CPU only: no GPU lock
+    else:
+        anyio.run(on_gpu, args)
 
 
 if __name__ == "__main__":
