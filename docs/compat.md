@@ -152,6 +152,14 @@ internal BiRefNet, which an RGBA input skips; transformers 5.27.1 works for BiRe
   whole car), on the mug and duck the whole object (IoU 0.99 / 0.96). The segment stage should
   use text, or a point plus "largest of the multimask outputs", for whole objects.
 - Load 5.4 s, 3.5 GB. First text call 0.46 s, then 0.06 s.
+- Adapter quirks (`adapters/sam3.py`): `build_sam3_image_model` moves the model to the GPU only
+  for the literal device `"cuda"` (not `"cuda:0"`); and with `enable_inst_interactivity=True`
+  the tracking predictor enters bf16 autocast in `__init__` and never exits, which broke the
+  fp16 BiRefNet run later in the same thread. The adapter loads inside
+  `torch.autocast("cuda", enabled=False)` to restore the state.
+- Segment stage finding: SAM 3 leaves the mug's coffee surface as a hole in the mask and cuts the
+  duck's playing card as a notch; the BiRefNet matte has both. So the stage fills mask holes the
+  matte calls foreground (mean > 0.5) and mattes a band of 5 % of the object size around the edge.
 
 ### BiRefNet (HR-matting)
 
