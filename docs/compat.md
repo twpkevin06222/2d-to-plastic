@@ -220,6 +220,24 @@ allocator peak including the 6.25 GB of resident weights. All six fit in 32 GB; 
 | toy car | 1024 | 70.9 s | 20.05 GB | 4,104,894 | 1,000,000 |
 | rubber duck | 1024 | 96.7 s | 21.74 GB | 8,027,404 | 1,000,000 |
 
+#### Fur and the segment stage's `hard_edge` (2026-12-17)
+
+A dog photo (long fur, three-quarter view from above) gave thin flaky sheets on the chest and
+tail. The matted cutout had 5.9 % partially transparent pixels along the fur; Direct3D-S2 reads
+them as thin, wispy geometry. Same cutout with edits, 512, Prep at 80 mm tall:
+
+| Cutout | Seed 0: loose pieces / thin walls | Seed 2: loose pieces / thin walls |
+|---|---|---|
+| as matted | 86 / 16.9 % | 68 / 5.9 % |
+| alpha thresholded at 0.5, 3 px opening, largest piece (`hard_edge`) | 5 / 1.8 % | 3 / 0.9 % |
+| + shadows lifted (gamma 0.6) | 1 / 1.1 % | 7 / 20.8 % |
+| + 5 px median on the colour | 6 / 2.0 % | 3 / 0.5 % |
+
+Loose pieces: connected components of the raw mesh (Prep keeps one). Thin walls: surface
+fraction under 0.8 mm. Only the hard edge helped consistently; brightening was erratic and is
+not offered. No edit changed the head's direction (it follows the body in every run).
+Generation was deterministic: rerunning the original cutout reproduced 86 and 68 exactly.
+
 All six outputs are watertight after decimation, upright along +Y, and match the photo's view.
 The 1024 peak equals the 512 peak: the sparse-1024 phase stays below the dense/sparse-512 peak.
 

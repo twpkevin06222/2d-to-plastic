@@ -138,3 +138,47 @@ def test_prompt_validation() -> None:
         SegmentPrompt(text="mug", box=(0, 0, 1, 1))
     with pytest.raises(ValueError):
         SegmentPrompt(text=" ")
+
+
+def test_harden_makes_alpha_binary_and_drops_strands_and_specks() -> None:
+    yy, xx = np.mgrid[:518, :518]
+    r = np.hypot(xx - 259, yy - 259)
+    alpha = np.zeros((518, 518), np.uint8)
+    alpha[r <= 100] = 255
+    alpha[(r > 100) & (r <= 104)] = 200  # dense fringe: kept
+    alpha[(r > 104) & (r <= 110)] = 60  # wispy fringe: dropped
+    alpha[259, 359:450] = 255  # 1 px hair strand
+    alpha[20:24, 20:24] = 255  # separate speck
+    alpha[259, 200] = 0  # pinhole: filled
+    alpha[240:280, 240:280] = 0  # real hole (a handle's opening): kept
+    rgb = np.full((518, 518, 3), 90, np.uint8)
+    out = np.asarray(seg.harden(Image.fromarray(np.dstack([rgb, alpha]), "RGBA")))
+
+    a = out[..., 3]
+    assert set(np.unique(a)) == {0, 255}
+    assert a[259, 362] == 255 and a[259, 366] == 0  # dense fringe kept, wispy dropped
+    assert a[259, 420] == 0 and a[22, 22] == 0  # strand and speck gone
+    assert a[259, 200] == 255 and a[259, 259] == 0  # pinhole filled, real hole kept
+    assert tuple(out[22, 22, :3]) == (255, 255, 255)  # white under transparent
+    assert tuple(out[259, 300, :3]) == (90, 90, 90)  # colour untouched
+
+
+def test_harden_keeps_an_object_thinner_than_the_strand_filter() -> None:
+    alpha = np.zeros((518, 518), np.uint8)
+    alpha[100:400, 258:260] = 255  # 2 px wide: opening would erase it
+    out = np.asarray(
+        seg.harden(Image.fromarray(np.dstack([np.zeros((518, 518, 3), np.uint8), alpha]), "RGBA"))
+    )
+    assert (out[..., 3] == 255).sum() == 600
+
+
+def test_segment_hard_edge_option(mocked: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    yy, xx = np.mgrid[:H, :W]
+    soft = np.clip(1 - (np.hypot(xx - CX, yy - CY) - R) / 3, 0, 1)  # 3 px soft rim
+    monkeypatch.setattr(matting, "refine", lambda image, m: soft.astype(np.float32))
+    prompt = SegmentPrompt(text="disc")
+
+    plain = png(segment(photo(), prompt, lambda pct, msg: None).rgba_png)[..., 3]
+    hard = png(segment(photo(), prompt, lambda pct, msg: None, hard_edge=True).rgba_png)[..., 3]
+    assert ((plain > 0) & (plain < 255)).any()
+    assert set(np.unique(hard)) == {0, 255}

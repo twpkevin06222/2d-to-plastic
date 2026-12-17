@@ -148,6 +148,10 @@ back.
   (340 × 320 mm); the UI draws a 256 × 256 mm plate for scale.
 - **Generated meshes vary.** The result depends on the cutout and the seed; thin features
   (handles, ears) may come out too thin to print, which the printability report flags.
+- **Fur, hair and odd viewpoints.** Soft fur edges grow thin, flaky sheets: tick **Hard edge**
+  in Segment (`hard_edge` in the API, `--hard-edge` in `run_stage.py`) for pets and people.
+  A head turned towards the camera, or a photo from above, can come out facing the wrong way;
+  no setting fixes that, so shoot from the side at eye level and try a few seeds.
 - **One GPU, one user.** No authentication; do not expose port 8000 beyond your machine.
 - **Licences.** P3-SAM and PartField are non-commercial (see below), so the parts stage is too.
 

@@ -36,6 +36,9 @@ def parts_result() -> PartsResult:
     return PartsResult(OUT_GLB, [{"id": 0, "faces": 1}], [0], {"n_parts": 1})
 
 
+SEGMENT_CALLS: list[bool] = []  # hard_edge of each fake segment call
+
+
 @pytest.fixture(autouse=True)
 def fakes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
     monkeypatch.setenv("IMG2PRINT_OUTPUT_DIR", str(tmp_path / "out"))
@@ -54,8 +57,11 @@ def fakes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
     monkeypatch.setattr(
         routes,
         "segment",
-        lambda img, prompt, report: SegmentResult(
-            png(), png("L"), [Candidate(png("L"), 0.9)], 0, (0, 0, 4, 4), 1.0, {"width": 4}
+        lambda img, prompt, report, hard_edge: (
+            SEGMENT_CALLS.append(hard_edge)
+            or SegmentResult(
+                png(), png("L"), [Candidate(png("L"), 0.9)], 0, (0, 0, 4, 4), 1.0, {"width": 4}
+            )
         ),
     )
     monkeypatch.setattr(routes, "generate", generate)
@@ -97,6 +103,13 @@ async def test_segment() -> None:
     assert base64.b64decode(body["cutout_png"]) == png()
     assert body["chosen"] == 0 and body["candidates"][0]["score"] == 0.9
     assert body["run_dir"] is None
+
+
+async def test_segment_passes_hard_edge() -> None:
+    SEGMENT_CALLS.clear()
+    await post("/api/segment", png("RGB", "JPEG"), {"text": "mug"})
+    await post("/api/segment", png("RGB", "JPEG"), {"text": "mug", "hard_edge": True})
+    assert SEGMENT_CALLS == [False, True]
 
 
 async def test_generate_streams_progress_then_result() -> None:

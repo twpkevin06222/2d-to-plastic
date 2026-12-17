@@ -35,6 +35,9 @@ class SegmentOptions(Options):
     )
     box: tuple[float, float, float, float] | None = Field(None, description="[x0, y0, x1, y1]")
     mask_index: int | None = Field(None, ge=0, description="pick this candidate, not the best")
+    hard_edge: bool = Field(
+        False, description="fully opaque or transparent cutout: fewer flaky sheets on fur and hair"
+    )
 
 
 class GenerateOptions(Options):

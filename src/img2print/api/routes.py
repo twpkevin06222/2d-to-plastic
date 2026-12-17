@@ -124,7 +124,7 @@ async def segment_endpoint(
 
     def fn() -> dict[str, Any]:
         prompt = SegmentPrompt(opts.text, opts.points, opts.box, opts.mask_index)
-        r = segment(img, prompt, lambda pct, msg: None)
+        r = segment(img, prompt, lambda pct, msg: None, hard_edge=opts.hard_edge)
         meta = {"chosen": r.chosen, "bbox": r.bbox, "scale": r.scale, **r.meta}
         run_dir = save(
             "segment",

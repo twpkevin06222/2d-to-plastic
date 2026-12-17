@@ -72,6 +72,16 @@ export function SegmentPanel() {
             )}
           </div>
         )}
+        <label className="check">
+          <input
+            id="hard-edge"
+            type="checkbox"
+            checked={prompt.hardEdge}
+            onChange={(e) => set({ prompt: { ...prompt, hardEdge: e.target.checked } })}
+          />
+          Hard edge
+        </label>
+        <p className="note">For fur and hair: fewer flaky sheets on the 3D model.</p>
         <button id="run-segment" className="primary" disabled={!ready} onClick={() => runSegment()}>
           {seg ? 'Segment again' : 'Segment'}
         </button>

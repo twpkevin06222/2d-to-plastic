@@ -37,7 +37,7 @@ def floats(s: str) -> tuple[float, ...]:
 def run_segment(args: argparse.Namespace) -> None:
     points = [(x, y, int(label)) for x, y, label in args.point] if args.point else None
     prompt = SegmentPrompt(args.text, points, args.box, args.mask_index)
-    r = segment(Image.open(args.image), prompt, report)
+    r = segment(Image.open(args.image), prompt, report, hard_edge=args.hard_edge)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "cutout.png").write_bytes(r.rgba_png)
@@ -132,6 +132,7 @@ def main() -> None:
     s.add_argument("--point", type=floats, action="append", help="x,y,label (1 or 0)")
     s.add_argument("--box", type=floats, help="x0,y0,x1,y1")
     s.add_argument("--mask-index", type=int)
+    s.add_argument("--hard-edge", action="store_true", help="0/1 alpha; for fur and hair")
     s.add_argument("--out", required=True)
     s.set_defaults(fn=run_segment)
     g = sub.add_parser("generate")

@@ -61,7 +61,10 @@ class SegmentResult:
 
 
 def segment(
-    image: Image.Image, prompt: SegmentPrompt, report: Callable[[float, str], None]
+    image: Image.Image,
+    prompt: SegmentPrompt,
+    report: Callable[[float, str], None],
+    hard_edge: bool = False,
 ) -> SegmentResult:
     image = ImageOps.exif_transpose(image).convert("RGB")
     report(0.05, "segmenting")
@@ -86,6 +89,8 @@ def segment(
     alpha = band_alpha(mask, matte)
     report(0.9, "framing")
     rgba, box, scale = frame(image, alpha)
+    if hard_edge:
+        rgba = harden(rgba)
     report(1.0, "done")
     return SegmentResult(
         rgba_png=_png(rgba),
@@ -162,6 +167,27 @@ def frame(
     out = np.array(Image.fromarray(canvas, "RGBA").resize((size, size), Image.Resampling.BILINEAR))
     out[out[..., 3] == 0, :3] = 255  # white under transparent, as Direct3D-S2 composites
     return Image.fromarray(out, "RGBA"), (x0, y0, x1, y1), size / side
+
+
+def harden(rgba: Image.Image) -> Image.Image:
+    """Alpha to 0 or 255, without 1-2 px strands and specks; small pinholes filled.
+
+    A soft fur or hair fringe makes Direct3D-S2 grow thin flaky sheets: on a dog photo this
+    cut loose pieces from 68-86 to 3-5 (docs/compat.md). Runs at the output size, after the
+    resize that would soften the edge again.
+    """
+    a = np.array(rgba)
+    solid = a[..., 3] >= 128
+    m = largest_component(ndimage.binary_opening(solid, np.ones((3, 3), bool)))
+    if not m.any():  # thinner than 3 px everywhere: keep the plain threshold
+        m = largest_component(solid)
+    holes, n = ndimage.label(ndimage.binary_fill_holes(m) & ~m)
+    if n:
+        size = ndimage.sum_labels(np.ones_like(holes), holes, np.arange(1, n + 1))
+        m |= np.isin(holes, np.flatnonzero(size < HOLE_FRAC * m.sum()) + 1)
+    a[..., 3] = np.where(m, 255, 0)
+    a[~m, :3] = 255  # white under transparent, as frame() leaves it
+    return Image.fromarray(a, "RGBA")
 
 
 def bbox(mask: NDArray[np.bool_]) -> tuple[int, int, int, int]:
