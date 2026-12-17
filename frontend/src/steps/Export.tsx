@@ -72,7 +72,7 @@ export function ExportPanel() {
         </section>
       )}
       <section>
-        <StaleNote step={4} />
+        <StaleNote step={5} />
         <button
           id="download"
           className="primary"
@@ -84,7 +84,7 @@ export function ExportPanel() {
         >
           Download {FORMATS.find((f) => f[0] === s.fmt)![1]}
         </button>
-        <ProgressBar step={5} />
+        <ProgressBar step={6} />
         {s.exportWarnings.map((w) => (
           <p key={w} className="warn-note">
             {w}
