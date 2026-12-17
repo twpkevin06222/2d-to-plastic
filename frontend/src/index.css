@@ -71,6 +71,8 @@ aside section:last-of-type { border-bottom: 0; }
 aside h3 { font-size: 13px; font-weight: 700; color: var(--muted); }
 aside > .primary { width: 100%; margin-top: 12px; }
 .note { color: var(--muted); font-size: 13px; }
+.check { display: flex; gap: 8px; align-items: center; min-height: 40px; cursor: pointer; }
+.check input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
 .row { display: flex; gap: 8px; align-items: end; flex-wrap: wrap; }
 .row .field { flex: 1; }
 

@@ -37,7 +37,13 @@ const initial = {
   step: 1 as Step,
   stale: FRESH as Stale,
   image: null as Asset | null,
-  prompt: { mode: 'auto' as PromptMode, text: '', points: [] as Point[], box: null as Box | null },
+  prompt: {
+    mode: 'auto' as PromptMode,
+    text: '',
+    points: [] as Point[],
+    box: null as Box | null,
+    hardEdge: false,
+  },
   seg: null as SegResult | null,
   genOpts: { resolution: 512 as 512 | 1024, steps: 50, guidance: 7, seed: randomSeed() },
   raw: null as Asset | null,
@@ -186,12 +192,13 @@ export const useStore = create<State>()((set, get) => {
     runSegment: async (maskIndex) => {
       const s = get()
       if (!s.image) return
-      const { mode, text, points, box } = s.prompt
+      const { mode, text, points, box, hardEdge } = s.prompt
       const opts = {
         ...(mode === 'text' ? { text } : {}),
         ...(mode === 'points' && points.length ? { points } : {}),
         ...(mode === 'box' && box ? { box } : {}),
         ...(maskIndex !== undefined ? { mask_index: maskIndex } : {}),
+        ...(hardEdge ? { hard_edge: true } : {}),
         ...saving(),
       }
       await task(1, async () => {
