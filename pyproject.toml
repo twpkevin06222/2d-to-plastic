@@ -70,6 +70,8 @@ models = [
     "networkx",
     "psutil",
     "matplotlib",
+    # Hunyuan3D-2mv (hy3dgen shape pipeline only; put third_party/Hunyuan3D-2 on sys.path)
+    "opencv-python-headless",
 ]
 
 [tool.uv]
@@ -158,7 +160,7 @@ module = ["img2print.core.*", "img2print.mesh.*"]
 strict = true
 
 [[tool.mypy.overrides]]
-module = ["trimesh.*", "pymeshlab.*", "manifold3d.*", "scipy.*", "sam3.*", "transformers", "transformers.*", "direct3d_s2.*", "models.*", "auto_mask", "sklearn.*"]
+module = ["trimesh.*", "pymeshlab.*", "manifold3d.*", "scipy.*", "sam3.*", "transformers", "transformers.*", "direct3d_s2.*", "models.*", "auto_mask", "sklearn.*", "hy3dgen.*", "yaml"]
 ignore_missing_imports = true
 
 # trimesh ships partial, inconsistent hints (load -> Geometry, untyped helpers); treat it as Any.

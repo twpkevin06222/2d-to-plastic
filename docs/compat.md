@@ -26,6 +26,7 @@ How the numbers were taken:
 | BiRefNet_HR-matting | `ZhengPeng7/BiRefNet@0dcc783`, HF `5d6b6f8` | ✅ | 5.0 GB | 0.14 s / image at 2048² (fp16) | MIT / MIT |
 | Direct3D-S2 v1.1, 512 | `DreamTechAI/Direct3D-S2@a1cf235` | ✅ | 19.8 – 22.7 GB | 22 – 23 s (38 s first call) | MIT / MIT (+ DINOv2: Apache-2.0) |
 | Direct3D-S2 v1.1, 1024 | same | ✅ | 19.8 – 22.7 GB | 64 – 130 s | same |
+| Hunyuan3D-2mv (shape), 3 views | `Tencent-Hunyuan/Hunyuan3D-2@f8db630`, HF `3a761b5` | ✅ | 5.5 – 6.6 GB | 11 – 40 s | Tencent Hunyuan 3D 2.0 Community / same (**not EU, UK, South Korea**) |
 | P3-SAM | `Tencent-Hunyuan/Hunyuan3D-Part@e96be06` | ⚠️ | 12.3 GB (`prompt_bs=8`) | 8 – 10 s / 20k-face mesh | Tencent Hunyuan 3D-Part Community / same, **+ Sonata CC-BY-NC 4.0** |
 | PartField | `nv-tlabs/PartField@373025d` | ⚠️ | 2.6 GB (20k faces), 10.9 GB (100k) | ~2.3 s / mesh features + ~2.2 s / mesh clustering (CPU) | NVIDIA License (**non-commercial**) / same |
 | Marigold-IID lighting v1.1 (optional) | diffusers 0.43.0 `MarigoldIntrinsicsPipeline`, HF `08c3930` | ✅ | 3.8 GB | 0.2 – 0.3 s / cutout (0.7 s first call) | Apache-2.0 / CreativeML OpenRAIL++-M |
@@ -52,6 +53,7 @@ Not legal advice; read each licence before shipping anything.
 | SAM 3 | SAM License (Meta, 2025-11-19) | SAM License; gated on HF (access request) | Commercial use allowed. Bans ITAR / military / weapons uses; licence ends if you sue Meta over SAM IP. |
 | BiRefNet | MIT | MIT (`ZhengPeng7/BiRefNet_HR-matting`) | Author states the weights are commercially usable despite non-commercial training sets. Avoid `briaai/RMBG-2.0` (BiRefNet fine-tune, CC-BY-NC). |
 | Direct3D-S2 | MIT | MIT (`wushuang98/Direct3D-S2`) | Its image encoder DINOv2 ViT-L/14-reg is fetched by `torch.hub` (Apache-2.0). |
+| Hunyuan3D-2mv | Tencent Hunyuan 3D 2.0 Community License (repo `LICENSE`; some file headers still say "Non-Commercial") | same (`tencent/Hunyuan3D-2mv`, `LICENSE` + `NOTICE` in the weights folder) | **Does not apply in the EU, UK or South Korea** (use there is unlicensed). Commercial use allowed below 1 M monthly active users. Distribution needs the licence + the NOTICE text; an end-user service must name its real provider and state Tencent does not endorse it; outputs must not be used to improve other AI models; Acceptable Use Policy applies. Its DINOv2-giant encoder ships inside the checkpoint. |
 | P3-SAM | Tencent Hunyuan 3D-Part Community License | same (`tencent/Hunyuan3D-Part`) | **Does not apply in the EU, UK or South Korea.** Distribution needs the licence + NOTICE text; must not imply Tencent endorsement. The checkpoint contains the full Sonata backbone (453 `sonata.*` tensors), fine-tuned from Sonata weights that are **CC-BY-NC 4.0**, so treat P3-SAM as non-commercial. Sonata code is Apache-2.0. |
 | PartField | NVIDIA License | NVIDIA License (`mikaelaangel/partfield-ckpt`, linked from the official README) | **Non-commercial research/education only.** The PartNet-trained model is not released. |
 | Marigold-IID | Apache-2.0 (diffusers pipeline and `prs-eth/Marigold`) | CreativeML OpenRAIL++-M (`prs-eth/marigold-iid-lighting-v1-1`, per its model card) | Commercial use allowed, with the OpenRAIL use-based restrictions (attachment A), which must be passed on to users. Fine-tuned from Stable Diffusion 2 (same licence family). |
@@ -79,6 +81,7 @@ M=${IMG2PRINT_MODEL_DIR:-~/.cache/img2print/models}
 hf download facebook/sam3 sam3.pt config.json --revision 3c879f39826c281e95690f02c7821c4de09afae7 --local-dir $M/sam3
 hf download ZhengPeng7/BiRefNet_HR-matting --revision 5d6b6f8adcb5b417c871b1d84ceaae9871355b7f --local-dir $M/BiRefNet_HR-matting
 hf download wushuang98/Direct3D-S2 --include "direct3d-s2-v-1-1/*" --revision 5289882b0f22e7ba377ddd4e82bd378eb82deb89 --local-dir $M/Direct3D-S2
+hf download tencent/Hunyuan3D-2mv --include "hunyuan3d-dit-v2-mv/config.yaml" "hunyuan3d-dit-v2-mv/model.fp16.safetensors" LICENSE NOTICE --revision 3a761b539b29fe4ff64714813aa9560fd66f5de0 --local-dir $M/Hunyuan3D-2mv
 hf download tencent/Hunyuan3D-Part p3sam/p3sam.safetensors p3sam/config.json LICENSE.txt NOTICE.txt --revision 677174466c53571e8bacd5050dff5948734a1a4d --local-dir $M/Hunyuan3D-Part
 hf download facebook/sonata sonata.pth --revision df99897472c09f91ba9288da0a034aacffc0b010 --local-dir $M/sonata
 hf download mikaelaangel/partfield-ckpt --revision 90b9b1e08b6a12fdcb6ee26b4854a26235e1765f --local-dir $M/partfield
@@ -91,9 +94,11 @@ uv run python -m scripts.spike.direct3d_s2   # reads cutouts, rewrites tests/fix
 uv run python -m scripts.spike.p3sam         # reads meshes
 uv run python -m scripts.spike.partfield     # reads meshes
 uv run python -m scripts.spike.marigold_iid [extra cutout.png ...]   # reads cutouts
+uv run python -m scripts.spike.hunyuan3d_2mv [--quick]   # the repo's sample views + convention test
 ```
 
-Weights total 12.7 GB (+1.2 GB DINOv2), of which Marigold-IID (optional) 2.5 GB.
+Weights total 17.6 GB (+1.2 GB DINOv2), of which Marigold-IID (optional) 2.5 GB and
+Hunyuan3D-2mv 4.9 GB.
 
 ## Source-built packages
 
@@ -379,6 +384,139 @@ Findings while building `stages/preprocess.py` (CPU, no model):
   closing first, so they count as albedo.
 - 0.4 s per 518 px cutout, 1.5 s at 1024 px (k-means at ≤ 512 px, masked bilateral at full size).
 
+### Hunyuan3D-2mv (multi-view shape generation)
+
+Evaluated 2026-12-17 for multi-view generate: a front view plus optional left / back / right
+views of the same object in the same pose. Shape only. Machine as above; a separate Docker
+process held 12.7 GB of the GPU throughout (allocator peaks below are this process's own).
+
+- **Install**: path import (`third_party/Hunyuan3D-2` on `sys.path`), not `pip install`: its
+  `setup.py` pulls gradio, rembg, onnxruntime and fastapi for the demos. Shape generation needs
+  no custom CUDA extension (marching cubes is scikit-image; `diso`, `torch_cluster` and
+  `sageattention` are optional and not installed). Only new dependency:
+  `opencv-python-headless` (4.11). The texture pipeline (`hy3dgen/texgen`, custom rasteriser
+  and renderer extensions) was not installed.
+- **Attempt 1 failed, fixed in the adapter**: `from_single_file` fails with
+  `Missing key(s) in state_dict for SingleImageEncoder: ...attention.q_proj...`. transformers
+  5.27 renamed the DINOv2 layers (`attention.attention.query/key/value` →
+  `attention.q/k/v_proj`, `attention.output.dense` → `o_proj`) and split the fused SwiGLU
+  `mlp.weights_in` into `gate_proj` + `up_proj` (`weights_out` → `down_proj`); the checkpoint
+  has the transformers 4 layout. `adapters/hunyuan3d_2mv.load()` loads the safetensors itself,
+  converts the keys (first half of `weights_in` = gate, as in the old `silu(x1) * x2`;
+  checked against the old layout in `tests/unit/test_hunyuan_adapter.py`) and builds the
+  pipeline as `from_single_file` does. No file in `third_party/` is edited.
+- **Weights**: `tencent/Hunyuan3D-2mv@3a761b5`, subfolder `hunyuan3d-dit-v2-mv`, one 4.9 GB
+  fp16 safetensors holding the DiT, the shape VAE and the DINOv2-giant image encoder: no
+  other download. Turbo (`-mv-turbo`, consistency scheduler, ~5 steps) and fast (`-mv-fast`,
+  guidance distilled) variants exist on the same repo; **not evaluated** (decision
+  2026-12-17: standard model only). The repo's turbo example also turns on FlashVDM, which
+  downloads a separate turbo VAE (`tencent/Hunyuan3D-2`, `hunyuan3d-vae-v2-0-turbo`) and reads
+  `from_pretrained` kwargs that our local loading does not set.
+- Load: 13 – 14 s, 4.8 GB resident.
+
+**View keys and subsets** (`hy3dgen/shapegen/preprocessors.py`, `MVImageProcessorV2`;
+`models/conditioner.py`, `DinoImageEncoderMV`): the image argument is a dict with keys
+`front`, `left`, `back`, `right` (indices 0 – 3; any other key raises `KeyError`). Any
+non-empty subset is accepted: views are sorted by index and each gets a fixed sin-cos view
+embedding for its index; nothing requires `front`. Front only, front + back and front + left
+all ran (table below). Our API requires `front` anyway (the output frame is defined by it).
+
+**What "left" means**: the camera's position, not the side of the image. The code only says
+"front clockwise 90" for `left` (no camera model; the view embedding is an index), so it was
+measured:
+
+1. The repo's own sample (`assets/example_mv_images/1`, a character, front / left / back):
+   the mesh's silhouette from yaw +90 (camera on +X, our renderer `mesh/render.py`) matches
+   the `left` photo (IoU 0.86); from yaw -90 it does not (0.44). In that photo the
+   character's own left side faces the camera.
+2. Controlled test (`scripts/spike/hunyuan3d_2mv.py`): an L (post at the back, foot pointing
+   to the front), whose front and back silhouettes are the same rectangle, so only a side view
+   says which way the foot points. Renders of it from our renderer:
+
+   | Views (besides front) | Foot rebuilt pointing (seeds 1, 2, 3) |
+   |---|---|
+   | `left` = render from yaw +90 | front, ambiguous, ambiguous |
+   | `left` = render from yaw -90 | back, back, back |
+   | `right` = render from yaw -90 | ambiguous, back, back |
+   | `right` = render from yaw +90 | back, back, back |
+   | `left` +90 and `right` -90 | ambiguous, ambiguous, front |
+   | `left` +90, `back`, `right` -90 | ambiguous, front, front |
+   | front only | ambiguous (IoU 0.44 / 0.43) |
+
+   The model prefers this L's foot pointing back; a side view labelled the way that agrees
+   with the prior always wins, one that disagrees wins only sometimes. Every row fits
+   `left` = camera at yaw +90 and `right` = camera at yaw -90; none fits the opposite. The
+   evidence for `right` is weaker than for `left`.
+3. A pitcher (handle on +X, spout to the front) is not a test: the front view alone already
+   shows the handle side, and both labellings gave the same correct mesh.
+
+So: **`left` = the photographer steps a quarter turn to their right and photographs the
+object's own left side** (a dog's left flank); `right` the opposite; `back` half a turn.
+Our view names are the pipeline's keys unchanged (`PIPELINE_KEY`), and `VIEW_YAW` is
+front 0, left +90, back 180, right -90. Side views do not always override the model's shape
+prior (row 1 above): the consistency check is there to catch that.
+
+**Preprocessing** (`MVImageProcessorV2` / `ImageProcessorV2.load_image`), per view,
+independently: crop to the alpha's bounding box (`alpha > 0`, from `np.nonzero`), scale so
+the longer side is 85 % of a square canvas (`border_ratio` 0.15 from the config), centre it,
+composite on **white** by alpha, resize to 512² (cubic), then the encoder resizes and centre
+crops to 518 and normalises with ImageNet statistics. It does no background removal (the
+example runs rembg only for RGB input); RGBA cutouts are expected. Each view is recentred and
+rescaled on its own, so the views' relative scale is lost: framing does not need to match
+between photos, and our generate stage passes cutouts through unchanged (no crop of our own,
+so nothing is cropped twice). Because the crop starts at `alpha > 0`, faint matte alpha far
+from the object shrinks it, as with Direct3D-S2: the segment stage's gating applies.
+
+**Output**: `trimesh.Trimesh`, geometry only (no colour, no UVs; texture is the separate
+paint pipeline). Marching cubes on a grid of `octree_resolution`³ inside [-1.01, 1.01]³; +Y
+up; **front faces +Z** (the front view's silhouette matches our yaw 0, IoU 0.92), the same
+frame as Direct3D-S2's output, so no rotation. Watertight in every run here, a few small
+loose pieces (6 on the sample), which postprocess removes.
+
+**Options**: `num_inference_steps` (50), `guidance_scale` (5.0, classifier-free guidance:
+two passes per step), `octree_resolution` (384 in `__call__`, 380 in the examples),
+`num_chunks` (decoding batch, VRAM vs speed), seed through `generator`. A `callback(step, t,
+out)` with `callback_steps=1` fires per diffusion step: the adapter reports progress from it.
+
+#### Runs (the repo's sample 1, front + left + back, seed 12345)
+
+Time is the pipeline call (diffusion + decoding + marching cubes), model loaded, not the
+first call. Peak is the allocator peak including the 4.8 GB resident.
+
+| Octree | Steps | Time | Peak VRAM | Faces |
+|---|---|---|---|---|
+| 256 | 30 | 10.6 s | 5.45 GB | 282k |
+| 256 | 50 | 15.0 s | 5.45 GB | 282k |
+| 380 | 30 | 18.6 s | 5.70 GB | 622k |
+| 380 | 50 | 23.1 s | 5.70 GB | 624k |
+| 512 | 30 | 35.7 s | 6.63 GB | 1.13 M |
+| 512 | 50 | 40.2 s | 6.63 GB | 1.13 M |
+
+Steps cost ~0.2 s each (CFG doubles the batch); octree resolution sets the decoding time and
+the face count (512 is above `GENERATE_MAX_FACES`, so the generate stage decimates it).
+Front-only: 17.8 s at 380 / 50.
+
+**Quality**: the 380 / 50 mesh keeps the sample's hair strands, collar, heart pocket, straps
+and shoe shapes; the back and both sides match the photos (renders checked by eye).
+Silhouette IoU of the mesh against each photo's mask (`stages/consistency.py`, the photo's
+own view direction):
+
+| Views given | front | left | back |
+|---|---|---|---|
+| front | 0.90 | 0.70 | 0.91 |
+| front + back | 0.91 | 0.73 | 0.93 |
+| front + left | 0.92 | 0.87 | 0.94 |
+| front + left + back | 0.92 | 0.86 | 0.93 |
+
+A side view is what fixes the depth profile (0.70 → 0.87 on the left view); the back adds
+little for this object. A view's IoU tops out around 0.92 – 0.94 because the photos are
+perspective and the renders orthographic.
+
+**VRAM vs Direct3D-S2**: 6.6 GB at most, so it would fit next to SAM 3 + BiRefNet, but not
+next to Direct3D-S2 (22.8 GB) within the 28 GB budget. Decision (2026-12-17): the two
+generators are never resident together; the generate stage unloads the other one before it
+runs (`stages/generate.py`). The ModelManager estimate is 7 GB.
+
 ## Consequences for the pipeline design
 
 - The 28 GB `IMG2PRINT_VRAM_BUDGET_GB` default holds one Direct3D-S2 run (≤ 22.8 GB allocated)
@@ -387,6 +525,8 @@ Findings while building `stages/preprocess.py` (CPU, no model):
 - Segment stage: gate the BiRefNet alpha with the SAM 3 mask, and zero faint alpha before
   Direct3D-S2.
 - Generate stage: output is normalised (no scale), 1 – 13 M faces; decimate before returning.
+  One view → Direct3D-S2, several → Hunyuan3D-2mv (`generator` auto); never both loaded.
+  Every view gets the same preprocessing; Hunyuan3D-2mv recentres each view itself.
 - Parts stage: run part models on a ≤ 100k-face copy. P3-SAM gives a part count; PartField
   needs a chosen k. Both licences are non-commercial in practice; if commercial use matters,
   neither part model is usable as is.
