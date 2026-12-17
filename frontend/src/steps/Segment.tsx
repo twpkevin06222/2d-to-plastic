@@ -1,5 +1,11 @@
-import { useStore, type PromptMode } from '../store'
-import { ProgressBar } from '../ui'
+import { useStore, type MaskTool, type PromptMode } from '../store'
+import { NumberField, ProgressBar } from '../ui'
+
+const TOOLS: [MaskTool, string][] = [
+  ['view', 'View'],
+  ['brush', 'Brush'],
+  ['erase', 'Eraser'],
+]
 
 const MODES: [PromptMode, string][] = [
   ['auto', 'Auto'],
@@ -104,6 +110,7 @@ export function SegmentPanel() {
               </button>
             ))}
           </div>
+          <MaskEditor />
           <h3>Cutout</h3>
           <img className="cutout" src={seg.cutout.url} alt="cutout" />
           <button id="accept-cutout" className="primary" onClick={() => set({ step: 2 })}>
@@ -111,6 +118,72 @@ export function SegmentPanel() {
           </button>
         </section>
       )}
+    </>
+  )
+}
+
+function MaskEditor() {
+  const { maskEdit, maskTool, brushPx, growPx, busy, set } = useStore()
+  const { growMask, undoMask, loadMask, applyMaskEdits } = useStore()
+  if (!maskEdit) return null
+  return (
+    <>
+      <h3>Edit mask</h3>
+      <div className="segmented" role="radiogroup" aria-label="Mask tool">
+        {TOOLS.map(([t, label]) => (
+          <button
+            key={t}
+            id={`tool-${t}`}
+            role="radio"
+            aria-checked={maskTool === t}
+            className={maskTool === t ? 'on' : ''}
+            onClick={() => set({ maskTool: t })}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {maskTool !== 'view' && (
+        <label className="field" htmlFor="brush-size">
+          <span>Brush size: {brushPx} px</span>
+          <input
+            id="brush-size"
+            type="range"
+            min={4}
+            max={200}
+            value={brushPx}
+            onChange={(e) => set({ brushPx: Number(e.target.value) })}
+          />
+        </label>
+      )}
+      <div className="row">
+        <NumberField
+          id="grow-px"
+          label="Grow / shrink by"
+          unit="px"
+          min={1}
+          value={growPx}
+          onChange={(v) => set({ growPx: v ?? 10 })}
+        />
+        <button id="grow" disabled={!!busy || !growPx} onClick={() => growMask(growPx)}>
+          Grow
+        </button>
+        <button id="shrink" disabled={!!busy || !growPx} onClick={() => growMask(-growPx)}>
+          Shrink
+        </button>
+      </div>
+      <div className="row">
+        <button id="undo-mask" disabled={!maskEdit.undo.length} onClick={undoMask} title="Ctrl+Z">
+          Undo
+        </button>
+        <button id="discard-mask" disabled={!maskEdit.dirty} onClick={() => loadMask()}>
+          Discard edits
+        </button>
+        <button id="apply-mask" className="primary" disabled={!maskEdit.dirty || !!busy} onClick={applyMaskEdits}>
+          Apply edits
+        </button>
+      </div>
+      {maskEdit.dirty && <p className="note">The cutout below does not include these edits until you apply them.</p>}
     </>
   )
 }

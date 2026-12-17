@@ -40,6 +40,12 @@ class SegmentOptions(Options):
     )
 
 
+class SegmentEditOptions(Options):
+    hard_edge: bool = Field(
+        False, description="fully opaque or transparent cutout: fewer flaky sheets on fur and hair"
+    )
+
+
 class GenerateOptions(Options):
     resolution: Literal[512, 1024] = 512
     steps: int = Field(50, ge=1, le=200)
@@ -96,6 +102,15 @@ class SegmentResponse(BaseModel):
     mask_png: str
     candidates: list[Candidate]
     chosen: int
+    bbox: tuple[int, int, int, int]
+    scale: float
+    meta: dict[str, Any]
+    run_dir: str | None = None
+
+
+class SegmentEditResponse(BaseModel):
+    cutout_png: str = Field(description="base64 RGBA PNG, the input of /api/generate")
+    mask_png: str
     bbox: tuple[int, int, int, int]
     scale: float
     meta: dict[str, Any]

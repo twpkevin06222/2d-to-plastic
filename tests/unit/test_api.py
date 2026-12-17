@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import numpy as np
 import pytest
 from PIL import Image
 
@@ -91,6 +92,21 @@ async def post(
         return await c.post(path, files={field: ("in", file)}, data=data, **kw)
 
 
+async def post_edit(image: bytes, mask: bytes, options: dict[str, Any]) -> httpx.Response:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+        files = {"image": ("in", image), "mask": ("mask.png", mask)}
+        return await c.post("/api/segment/edit", files=files, data={"options": json.dumps(options)})
+
+
+def gray(size: tuple[int, int], box: tuple[int, int, int, int]) -> bytes:
+    """A white-on-black mask PNG."""
+    img = Image.new("L", size)
+    img.paste(255, box)
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    return buf.getvalue()
+
+
 def events(r: httpx.Response) -> list[dict[str, Any]]:
     assert r.headers["content-type"] == "application/x-ndjson"
     return [json.loads(line) for line in r.text.splitlines()]
@@ -103,6 +119,26 @@ async def test_segment() -> None:
     assert base64.b64decode(body["cutout_png"]) == png()
     assert body["chosen"] == 0 and body["candidates"][0]["score"] == 0.9
     assert body["run_dir"] is None
+
+
+async def test_segment_edit_builds_the_cutout_from_the_mask() -> None:
+    photo = io.BytesIO()
+    Image.new("RGB", (40, 30), (200, 30, 30)).save(photo, "JPEG")
+    r = await post_edit(photo.getvalue(), gray((40, 30), (10, 5, 30, 25)), {"hard_edge": True})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["bbox"] == [10, 5, 30, 25]
+    cut = np.asarray(Image.open(io.BytesIO(base64.b64decode(body["cutout_png"]))))
+    assert cut.shape == (518, 518, 4) and set(np.unique(cut[..., 3])) == {0, 255}
+
+
+async def test_segment_edit_rejects_a_mask_of_the_wrong_size_or_type() -> None:
+    photo = png("RGB", "JPEG")  # 4 x 4
+    r = await post_edit(photo, gray((5, 4), (0, 0, 2, 2)), {})
+    assert r.status_code == 422 and "mask is 5x4" in r.json()["detail"]["message"]
+    r = await post_edit(photo, gray((4, 4), (0, 0, 0, 0)), {})
+    assert r.status_code == 422 and "empty" in r.json()["detail"]["message"]
+    assert (await post_edit(photo, b"not a png", {})).status_code == 415
 
 
 async def test_segment_passes_hard_edge() -> None:

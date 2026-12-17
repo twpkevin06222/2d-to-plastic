@@ -167,6 +167,8 @@ input:not([type]), input[type='number'], select {
 .dropzone.over { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
 .segment-view canvas { display: block; touch-action: none; }
 .segment-view.mode-points canvas, .segment-view.mode-box canvas { cursor: crosshair; }
+.segment-view.mode-paint canvas { cursor: none; } /* the brush ring is the cursor */
+input[type='range'] { width: 100%; accent-color: var(--accent); }
 .overlay-hint {
   position: absolute; left: 50%; bottom: 14px; translate: -50% 0; padding: 6px 12px; border-radius: 99px;
   background: rgb(0 0 0 / 0.65); color: #fff; font-size: 13px; pointer-events: none;
