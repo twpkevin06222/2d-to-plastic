@@ -1,7 +1,11 @@
+import pytest
 import torch
-from transformers import Dinov2Config, Dinov2Model
 
 from img2print.adapters.hunyuan3d_2mv import dinov2_keys_v5
+
+# the models group, not installed in CI
+transformers = pytest.importorskip("transformers")
+Dinov2Config, Dinov2Model = transformers.Dinov2Config, transformers.Dinov2Model
 
 
 def test_dinov2_v4_checkpoint_keys_load_into_v5_and_match() -> None:

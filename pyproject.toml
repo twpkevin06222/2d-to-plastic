@@ -160,7 +160,7 @@ module = ["img2print.core.*", "img2print.mesh.*"]
 strict = true
 
 [[tool.mypy.overrides]]
-module = ["trimesh.*", "pymeshlab.*", "manifold3d.*", "scipy.*", "sam3.*", "transformers", "transformers.*", "direct3d_s2.*", "models.*", "auto_mask", "sklearn.*", "hy3dgen.*", "yaml"]
+module = ["trimesh.*", "pymeshlab.*", "manifold3d.*", "scipy.*", "sam3.*", "transformers", "transformers.*", "direct3d_s2.*", "models.*", "auto_mask", "sklearn.*", "hy3dgen.*", "yaml", "safetensors", "safetensors.*"]
 ignore_missing_imports = true
 
 # trimesh ships partial, inconsistent hints (load -> Geometry, untyped helpers); treat it as Any.
