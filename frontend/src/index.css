@@ -210,3 +210,28 @@ input[type='range'] { width: 100%; accent-color: var(--accent); }
 .compare-line { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--accent); pointer-events: none; }
 .compare-view input[type='range'] { width: min(70vh, 100%); }
 .gen-input { display: grid; grid-template-columns: auto 1fr; gap: 10px; align-items: center; }
+
+/* multi-view */
+.view-tabs button { display: grid; gap: 0; line-height: 1.2; padding: 4px 6px; }
+.view-tabs small { font-size: 11px; color: var(--muted); }
+.view-tabs button.on small { color: inherit; opacity: 0.8; }
+.view-tabs small.ok::before { content: '✓ '; color: var(--ok); }
+.view-hint { display: grid; grid-template-columns: auto 1fr; gap: 10px; align-items: center; margin-top: 8px; }
+.view-hint .object { fill: var(--line); }
+.view-hint .facing { stroke: var(--muted); stroke-width: 2; }
+.view-hint .cam circle { fill: var(--panel); stroke: var(--muted); stroke-width: 1.5; }
+.view-hint .cam.on circle { fill: var(--accent); stroke: var(--accent); }
+.view-hint text { font-size: 10px; fill: var(--muted); }
+.view-hint .cam.on text { fill: var(--ink); font-weight: 600; }
+.tips { font-size: 13px; margin-top: 8px; }
+.tips summary { cursor: pointer; color: var(--muted); }
+.tips ul { margin: 6px 0 0; padding-left: 18px; }
+.strip { display: flex; gap: 6px; overflow-x: auto; }
+.strip button, .strip figure { margin: 0; padding: 4px; height: auto; display: grid; gap: 2px; justify-items: center; font-size: 12px; }
+.strip img { height: 96px; width: auto; max-width: 140px; object-fit: contain; background: repeating-conic-gradient(#0001 0 25%, transparent 0 50%) 0 0 / 12px 12px; border-radius: 4px; }
+.include { border: 1px solid var(--line); border-radius: 6px; display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.include legend { font-size: 13px; color: var(--muted); }
+.chip.verdict { font-size: 12px; padding: 1px 8px; }
+.chip.verdict.ok { border-color: var(--ok); color: var(--ok); }
+.chip.verdict.check { border-color: var(--warn); color: var(--warn); }
+.chip.verdict.bad { border-color: var(--bad); color: var(--bad); }
