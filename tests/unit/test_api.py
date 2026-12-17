@@ -17,6 +17,7 @@ from img2print.api import routes
 from img2print.api.app import app
 from img2print.config import get_settings
 from img2print.core import gpu
+from img2print.stages.consistency import ConsistencyResult
 from img2print.stages.export_3mf import ExportResult
 from img2print.stages.generate import GenerateResult
 from img2print.stages.parts import PartsResult
@@ -38,6 +39,7 @@ def parts_result() -> PartsResult:
 
 
 SEGMENT_CALLS: list[bool] = []  # hard_edge of each fake segment call
+GENERATE_CALLS: list[tuple[list[str], dict[str, Any]]] = []  # (views, kwargs) per generate call
 
 
 @pytest.fixture(autouse=True)
@@ -46,10 +48,16 @@ def fakes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
     monkeypatch.setenv("IMG2PRINT_MAX_UPLOAD_MB", "1")
     get_settings.cache_clear()
 
-    def generate(img: Image.Image, report: Any, *args: Any) -> GenerateResult:
+    def generate(views: dict[str, Image.Image], report: Any, **kw: Any) -> GenerateResult:
         report(0.1, "sampling")
         report(0.9, "decoding")
-        return GenerateResult(OUT_GLB, {"faces": 1, "args": list(args)})
+        GENERATE_CALLS.append((sorted(views), kw))
+        return GenerateResult(OUT_GLB, {"faces": 1, "generator": kw["generator"]})
+
+    def check(glb: bytes, masks: dict[str, Image.Image]) -> ConsistencyResult:
+        view = {"iou": 0.9, "verdict": "ok", "overlay_png": png()}
+        views = {k: view | ({"swapped_iou": 0.5} if k in ("left", "right") else {}) for k in masks}
+        return ConsistencyResult(views, "ok", None)
 
     def segment_parts(glb: bytes, mode: str, **kw: Any) -> PartsResult:
         kw["report"](0.5, "finding parts")
@@ -66,6 +74,8 @@ def fakes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
         ),
     )
     monkeypatch.setattr(routes, "generate", generate)
+    monkeypatch.setattr(routes.consistency, "check", check)
+    GENERATE_CALLS.clear()
     monkeypatch.setattr(
         routes.pp, "postprocess", lambda glb, opts, report: PostprocessResult(OUT_GLB, {"ok": 1})
     )
@@ -87,7 +97,8 @@ async def post(
         if options is None
         else {"options": options if isinstance(options, str) else json.dumps(options)}
     )
-    field = "image" if path in ("/api/segment", "/api/generate", "/api/preprocess") else "glb"
+    field = {"/api/generate": "view_front", "/api/segment": "image", "/api/preprocess": "image"}
+    field = field.get(path, "glb")
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
         return await c.post(path, files={field: ("in", file)}, data=data, **kw)
 
@@ -163,12 +174,15 @@ async def test_segment_passes_hard_edge() -> None:
 
 
 async def test_generate_streams_progress_then_result() -> None:
-    r = await post("/api/generate", png(), {"resolution": 1024, "seed": 7})
+    r = await post("/api/generate", cutout_png(), {"resolution": 1024, "seed": 7})
     ev = events(r)
     assert [e["type"] for e in ev] == ["progress", "progress", "result"]
     assert [e["msg"] for e in ev[:2]] == ["sampling", "decoding"]
     assert base64.b64decode(ev[-1]["data"]["glb"]) == OUT_GLB
-    assert ev[-1]["data"]["meta"]["args"] == [1024, 50, 7.0, 7]
+    assert ev[-1]["data"]["consistency"] is None  # single view: nothing to cross-check
+    views, kw = GENERATE_CALLS[-1]
+    assert views == ["front"] and kw["generator"] == "direct3d_s2"
+    assert (kw["resolution"], kw["steps"], kw["guidance"], kw["seed"]) == (1024, 50, None, 7)
 
 
 async def test_postprocess() -> None:
@@ -222,7 +236,7 @@ async def test_bad_image_is_415() -> None:
 
 @pytest.mark.parametrize("options", ["not json", {"resolution": 768}, {"bogus": 1}])
 async def test_bad_options_are_422(options: Any) -> None:
-    assert (await post("/api/generate", png(), options)).status_code == 422
+    assert (await post("/api/generate", cutout_png(), options)).status_code == 422
 
 
 @pytest.mark.parametrize(("exc", "code"), [
@@ -232,12 +246,12 @@ async def test_bad_options_are_422(options: Any) -> None:
 async def test_stage_exception_is_error_event(
     exc: Exception, code: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def failing(img: Any, report: Any, *a: Any) -> None:
+    def failing(img: Any, report: Any, **kw: Any) -> None:
         report(0.1, "sampling")
         raise exc
 
     monkeypatch.setattr(routes, "generate", failing)
-    ev = events(await post("/api/generate", png()))
+    ev = events(await post("/api/generate", cutout_png()))
     assert [e["type"] for e in ev] == ["progress", "error"]
     assert ev[-1]["code"] == code and ev[-1]["message"] == str(exc)
 
@@ -256,7 +270,7 @@ async def test_busy_gpu_queues_with_waiting_event(monkeypatch: pytest.MonkeyPatc
     lock = asyncio.Lock()
     monkeypatch.setattr(gpu, "_gpu_lock", lock)
     await lock.acquire()
-    request = asyncio.create_task(post("/api/generate", png()))
+    request = asyncio.create_task(post("/api/generate", cutout_png()))
     await asyncio.sleep(0.1)
     assert not request.done()  # queued, not rejected
     lock.release()
@@ -268,16 +282,17 @@ async def test_busy_gpu_queues_with_waiting_event(monkeypatch: pytest.MonkeyPatc
 async def test_save_outputs_into_one_run_folder(tmp_path: Path) -> None:
     opts = {"save_outputs": True, "run_id": "duck-1"}
     seg = await post("/api/segment", png("RGB", "JPEG"), opts)
-    gen = events(await post("/api/generate", png(), opts))[-1]["data"]
+    gen = events(await post("/api/generate", cutout_png(), opts))[-1]["data"]
     exp = await post("/api/export", GLB, opts)
     run = tmp_path / "out" / "duck-1"
     assert seg.json()["run_dir"] == gen["run_dir"] == exp.headers["x-run-dir"] == str(run)
     assert sorted(p.name for p in run.iterdir()) == [
         "export_input.glb", "export_meta.json", "export_model.3mf", "export_options.json",
-        "generate_input.png", "generate_mesh.glb", "generate_meta.json", "generate_options.json",
+        "generate_mesh.glb", "generate_meta.json", "generate_options.json",
         "segment_cutout.png", "segment_input.jpg", "segment_mask.png", "segment_meta.json",
-        "segment_options.json",
+        "segment_options.json", "views",
     ]  # fmt: skip
+    assert (run / "views/front/generate_input.png").read_bytes() == cutout_png()
     assert json.loads((run / "generate_options.json").read_text())["run_id"] == "duck-1"
     assert (run / "generate_mesh.glb").read_bytes() == OUT_GLB
 
@@ -365,6 +380,109 @@ async def test_preprocess_saves_cutout_and_preprocessed_and_generate_records_inp
     } <= names
     assert (run / "preprocess_input.png").read_bytes() == cutout_png()
     meta = gen[-1]["data"]["meta"]
-    assert meta["input_variant"] == "shading_classical" and meta["preprocess_hash"] == "abc"
+    assert meta["input_variant"] == {"front": "shading_classical"}
+    assert meta["preprocess_hash"] == "abc"
     saved = json.loads((run / "generate_options.json").read_text())
     assert saved["input_variant"] == "shading_classical"
+
+
+async def post_views(views: dict[str, bytes], options: dict[str, Any] | None = None, **kw: Any):
+    files = {f"view_{k}": (f"{k}.png", v) for k, v in views.items()}
+    data = {"options": json.dumps(options or {})}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+        return await c.post(kw.pop("path", "/api/generate"), files=files, data=data, **kw)
+
+
+@pytest.mark.parametrize(
+    "names",
+    [["front"], ["front", "back"], ["front", "left", "back"], ["front", "left", "back", "right"]],
+)
+async def test_generate_with_1_to_4_views(names: list[str]) -> None:
+    ev = events(await post_views(dict.fromkeys(names, cutout_png()), {"seed": 3}))
+    assert ev[-1]["type"] == "result", ev[-1]
+    views, kw = GENERATE_CALLS[-1]
+    assert views == sorted(names)
+    assert kw["generator"] == ("direct3d_s2" if len(names) == 1 else "hunyuan3d_2mv")
+    data = ev[-1]["data"]
+    if len(names) == 1:
+        assert data["consistency"] is None
+    else:
+        assert set(data["consistency"]["views"]) == set(names)
+        assert data["consistency"]["verdict"] == "ok"
+        assert base64.b64decode(data["consistency"]["views"]["front"]["overlay_png"]) == png()
+        assert "checking the views against the mesh" in [e.get("msg") for e in ev]
+    assert data["meta"]["input_variant"] == dict.fromkeys(names, "cutout")
+
+
+async def test_generate_without_front_is_422() -> None:
+    r = await post_views({"left": cutout_png(), "back": cutout_png()})
+    assert r.status_code == 422
+
+
+async def test_direct3d_with_several_views_is_422() -> None:
+    r = await post_views(
+        {"front": cutout_png(), "left": cutout_png()}, {"generator": "direct3d_s2"}
+    )
+    assert r.status_code == 422 and "takes one image" in r.text
+    r = await post_views({"front": cutout_png()}, {"generator": "hunyuan3d_2mv"})
+    assert (
+        events(r)[-1]["type"] == "result" and GENERATE_CALLS[-1][1]["generator"] == "hunyuan3d_2mv"
+    )
+
+
+async def test_generate_view_with_empty_alpha_is_422() -> None:
+    r = await post_views({"front": cutout_png(), "back": cutout_png(alpha=0)})
+    assert r.status_code == 422 and "back" in r.text
+
+
+async def test_multiview_saves_every_view(tmp_path: Path) -> None:
+    opts = {"save_outputs": True, "run_id": "mv-1"}
+    for view in ("front", "left"):
+        await post("/api/segment", png("RGB", "JPEG"), opts | {"view": view})
+        await post(
+            "/api/preprocess", cutout_png(), opts | {"view": view, "mode": "shading_classical"}
+        )
+    variants = {"front": "shading_classical", "left": "shading_classical"}
+    ev = events(
+        await post_views(
+            {"front": cutout_png(), "left": cutout_png()}, opts | {"input_variant": variants}
+        )
+    )
+    run = tmp_path / "out" / "mv-1"
+    assert ev[-1]["data"]["run_dir"] == str(run)
+    for view in ("front", "left"):
+        names = {p.name for p in (run / "views" / view).iterdir()}
+        assert {"segment_input.jpg", "segment_mask.png", "segment_cutout.png",
+                "preprocess_preprocessed.png", "generate_input.png"} <= names  # fmt: skip
+    assert {"generate_mesh.glb", "generate_consistency_front.png", "generate_consistency_left.png",
+            "generate_consistency.json"} <= {p.name for p in run.iterdir()}  # fmt: skip
+    saved = json.loads((run / "generate_consistency.json").read_text())
+    assert saved["views"]["left"] == {"iou": 0.9, "verdict": "ok", "swapped_iou": 0.5}
+
+
+async def test_consistency_endpoint() -> None:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+        files = {"glb": ("m.glb", GLB), "view_front": ("f.png", cutout_png()),
+                 "view_right": ("r.png", cutout_png())}  # fmt: skip
+        r = await c.post("/api/consistency", files=files)
+        assert r.status_code == 200, r.text
+        assert set(r.json()["views"]) == {"front", "right"}
+        assert (await c.post("/api/consistency", files={"glb": ("m.glb", GLB)})).status_code == 422
+
+
+async def test_views_check_warns_about_mismatched_masks() -> None:
+    def box_png(w: int, h: int) -> bytes:
+        a = np.zeros((64, 64, 4), np.uint8)
+        a[32 - h // 2 : 32 + h // 2, 32 - w // 2 : 32 + w // 2] = 200
+        buf = io.BytesIO()
+        Image.fromarray(a, "RGBA").save(buf, "PNG")
+        return buf.getvalue()
+
+    r = await post_views(
+        {"front": box_png(20, 40), "back": box_png(20, 40)}, path="/api/views/check"
+    )
+    assert r.status_code == 200 and r.json() == {"warnings": []}
+    r = await post_views(
+        {"front": box_png(20, 40), "back": box_png(60, 20)}, path="/api/views/check"
+    )
+    assert "front and back" in r.json()["warnings"][0]

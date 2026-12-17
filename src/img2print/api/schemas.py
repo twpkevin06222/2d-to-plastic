@@ -7,6 +7,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
+from img2print.adapters.hunyuan3d_2mv import ViewName
 from img2print.core.outputs import RUN_ID_PATTERN
 from img2print.core.progress import NDJSON
 from img2print.stages import preprocess as pre
@@ -27,7 +28,16 @@ class Options(BaseModel):
     )
 
 
-class SegmentOptions(Options):
+class ViewOptions(Options):
+    view: ViewName | None = Field(
+        None, description="multi-view: which view this image is; saves under views/<view>/"
+    )
+
+
+InputVariant = Literal["cutout", "shading_classical", "shading_model"]
+
+
+class SegmentOptions(ViewOptions):
     """text, points and/or box; none of them means auto (largest salient object)."""
 
     text: str | None = None
@@ -41,7 +51,7 @@ class SegmentOptions(Options):
     )
 
 
-class SegmentEditOptions(Options):
+class SegmentEditOptions(ViewOptions):
     hard_edge: bool = Field(
         False, description="fully opaque or transparent cutout: fewer flaky sheets on fur and hair"
     )
@@ -52,17 +62,26 @@ class SegmentEditOptions(Options):
     )
 
 
-class PreprocessOptions(Options, pre.PreprocessOptions):
+class PreprocessOptions(ViewOptions, pre.PreprocessOptions):
     pass
 
 
 class GenerateOptions(Options):
-    resolution: Literal[512, 1024] = 512
+    generator: Literal["auto", "direct3d_s2", "hunyuan3d_2mv"] = Field(
+        "auto", description="auto: one view -> direct3d_s2, two or more -> hunyuan3d_2mv"
+    )
+    resolution: Literal[512, 1024] = Field(512, description="direct3d_s2 only")
+    octree_resolution: Literal[256, 380, 512] = Field(380, description="hunyuan3d_2mv only")
+    num_chunks: int = Field(20000, ge=1000, le=200000, description="hunyuan3d_2mv only")
     steps: int = Field(50, ge=1, le=200)
-    guidance: float = Field(7.0, ge=0)
+    guidance: float | None = Field(
+        None, ge=0, description="None: the model's default (direct3d_s2 7.0, hunyuan3d_2mv 5.0)"
+    )
     seed: int | None = None
-    input_variant: Literal["cutout", "shading_classical", "shading_model"] = Field(
-        "cutout", description="what the image is, recorded in the meta to compare runs"
+    input_variant: InputVariant | dict[ViewName, InputVariant] = Field(
+        "cutout",
+        description="what each view image is (one value for all views, or per view), recorded "
+        "in the meta to compare runs",
     )
     preprocess_hash: str | None = Field(
         None, max_length=64, description="meta.options_hash of /api/preprocess, if used"
@@ -141,9 +160,23 @@ class PreprocessData(BaseModel):
     run_dir: str | None = None
 
 
+class ConsistencyView(BaseModel):
+    iou: float
+    verdict: Literal["ok", "check", "bad"]
+    overlay_png: str = Field(description="base64 PNG: mask only blue, mesh only orange, both grey")
+    swapped_iou: float | None = Field(None, description="side views: IoU with left/right swapped")
+
+
+class ConsistencyReport(BaseModel):
+    views: dict[ViewName, ConsistencyView]
+    verdict: Literal["ok", "check", "bad"] = Field(description="the worst view's")
+    hint: str | None = None
+
+
 class GenerateData(BaseModel):
-    glb: str = Field(description="base64 GLB: metres, +Y up, centred, height 1")
+    glb: str = Field(description="base64 GLB: metres, +Y up, centred, height 1, front at +Z")
     meta: dict[str, Any]
+    consistency: ConsistencyReport | None = Field(None, description="multi-view runs only")
     run_dir: str | None = None
 
 

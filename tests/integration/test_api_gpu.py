@@ -33,7 +33,7 @@ async def test_photo_to_bambu_3mf_over_http() -> None:
 
         opts = json.dumps({"resolution": 512, "seed": 42})
         r = await c.post(
-            "/api/generate", files={"image": ("c.png", cutout)}, data={"options": opts}
+            "/api/generate", files={"view_front": ("c.png", cutout)}, data={"options": opts}
         )
         mesh = base64.b64decode(result(r)["glb"])
 
