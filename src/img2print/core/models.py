@@ -21,6 +21,7 @@ class _Entry:
     loader: Callable[[], Any]
     est_vram_gb: float
     unloader: Callable[[Any], None] | None
+    available: Callable[[], bool]
     model: Any = None
     actual_vram_gb: float | None = None
 
@@ -44,12 +45,14 @@ class ModelManager:
         loader: Callable[[], Any],
         est_vram_gb: float,
         unloader: Callable[[Any], None] | None = None,
+        available: Callable[[], bool] = lambda: True,
     ) -> None:
-        """unloader(model) runs before the manager drops its reference, e.g. to move it off-GPU."""
+        """unloader(model) runs before the manager drops its reference, e.g. to move it off-GPU.
+        available() says whether it can load at all (an optional model's weights are present)."""
         with self._lock:
             if name in self._entries:
                 raise ValueError(f"model {name!r} is already registered")
-            self._entries[name] = _Entry(loader, est_vram_gb, unloader)
+            self._entries[name] = _Entry(loader, est_vram_gb, unloader, available)
 
     def get(self, name: str) -> Any:
         with self._lock:
@@ -114,6 +117,7 @@ class ModelManager:
                     {
                         "name": name,
                         "loaded": name in self._loaded,
+                        "available": e.available(),
                         "est_vram_gb": e.est_vram_gb,
                         "actual_vram_gb": _round(e.actual_vram_gb),
                     }

@@ -3,6 +3,7 @@ import { api, type ModelsStatus } from './api'
 import { STEPS, type Step } from './stale'
 import { useStore } from './store'
 import { SegmentPanel } from './steps/Segment'
+import { PreprocessPanel } from './steps/Preprocess'
 import { GeneratePanel } from './steps/Generate'
 import { PrepPanel } from './steps/Prep'
 import { PartsPanel } from './steps/Parts'
@@ -11,17 +12,19 @@ import { Viewport } from './Viewport'
 
 const TITLES: Record<Step, string> = {
   1: 'Upload & segment',
-  2: 'Generate',
-  3: 'Print prep',
-  4: 'Parts & colours',
-  5: 'Export',
+  2: 'Preprocess',
+  3: 'Generate',
+  4: 'Print prep',
+  5: 'Parts & colours',
+  6: 'Export',
 }
 const PANELS: Record<Step, () => React.JSX.Element> = {
   1: SegmentPanel,
-  2: GeneratePanel,
-  3: PrepPanel,
-  4: PartsPanel,
-  5: ExportPanel,
+  2: PreprocessPanel,
+  3: GeneratePanel,
+  4: PrepPanel,
+  5: PartsPanel,
+  6: ExportPanel,
 }
 
 export default function App() {
@@ -50,8 +53,13 @@ export default function App() {
 
 function Stepper() {
   const s = useStore()
-  const output: Record<Step, boolean> = { 1: !!s.seg, 2: !!s.raw, 3: !!s.print, 4: !!s.parts, 5: false }
-  const open: Record<Step, boolean> = { 1: true, 2: !!s.seg, 3: !!s.raw, 4: !!s.print, 5: !!s.parts }
+  const preDone = !!s.seg && (s.preOpts.mode === 'none' || !!s.pre) // "None" counts as done
+  const output: Record<Step, boolean> = {
+    1: !!s.seg, 2: preDone, 3: !!s.raw, 4: !!s.print, 5: !!s.parts, 6: false,
+  }
+  const open: Record<Step, boolean> = {
+    1: true, 2: !!s.seg, 3: preDone, 4: !!s.raw, 5: !!s.print, 6: !!s.parts,
+  }
   return (
     <nav className="stepper">
       <ol>

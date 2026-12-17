@@ -16,11 +16,11 @@ export function PrepPanel() {
         <button id="run-prep" className="primary" disabled={!!busy} onClick={runPrep}>
           {print ? 'Prepare again' : 'Prepare for print'}
         </button>
-        <ProgressBar step={3} />
+        <ProgressBar step={4} />
       </section>
       {report && (
         <section>
-          <StaleNote step={3} />
+          <StaleNote step={4} />
           <h3>Printability</h3>
           <ul className="checklist">
             {checklist(report).map(([level, name, detail], i) => (
@@ -41,7 +41,7 @@ export function PrepPanel() {
               {report.faces_before.toLocaleString()} → {report.faces_after.toLocaleString()}
             </dd>
           </dl>
-          <button className="primary" onClick={() => set({ step: 4 })}>
+          <button className="primary" onClick={() => set({ step: 5 })}>
             Next: parts & colours
           </button>
         </section>

@@ -14,26 +14,41 @@ Single user, single GPU, runs on your machine: nothing is uploaded anywhere.
 ```mermaid
 flowchart LR
     photo([photo]) --> seg["1 Segment<br/>SAM 3 + BiRefNet<br/>RGBA cutout"]
-    seg --> gen["2 Generate<br/>Direct3D-S2<br/>mesh, geometry only"]
-    gen --> prep["3 Print prep<br/>repair, decimate, scale to mm,<br/>flat base, printability report"]
-    prep --> parts["4 Parts<br/>P3-SAM (or PartField)<br/>one closed volume per part"]
-    parts --> exp["5 Export<br/>Bambu 3MF / 3MF / STL<br/>one filament per part"]
+    seg --> pre["2 Preprocess (optional)<br/>remove colour, keep shading<br/>grey RGBA"]
+    pre --> gen["3 Generate<br/>Direct3D-S2<br/>mesh, geometry only"]
+    gen --> prep["4 Print prep<br/>repair, decimate, scale to mm,<br/>flat base, printability report"]
+    prep --> parts["5 Parts<br/>P3-SAM (or PartField)<br/>one closed volume per part"]
+    parts --> exp["6 Export<br/>Bambu 3MF / 3MF / STL<br/>one filament per part"]
     exp --> file([.3mf])
 ```
 
 | Stage | Endpoint | Runs on | Time on an RTX 5090 |
 |---|---|---|---|
 | Segment | `POST /api/segment` | GPU, ~9 GB | ~1 s |
-| Mask edits | `POST /api/segment/edit` (photo + edited mask) | CPU | < 1 s |
+| Mask edits | `POST /api/segment/apply-mask` (photo + edited mask) | CPU (GPU with `matte_edge`) | < 1 s |
+| Preprocess | `POST /api/preprocess` (cutout + options) | CPU (GPU with `shading_model`) | < 1 s at 518 px |
 | Generate | `POST /api/generate` (NDJSON progress) | GPU, ~23 GB peak | 25 – 40 s at 512, 1 – 2 min at 1024 |
 | Print prep | `POST /api/postprocess` | CPU | 10 – 30 s |
 | Parts | `POST /api/parts`, `/parts/merge`, `/parts/reassign` | GPU, ~12 GB | 15 – 20 s |
 | Export | `POST /api/export` | CPU | ~1 s |
 
 After segmenting you can fix the mask by hand in the Segment step: **Brush** adds, **Eraser**
-removes (size slider; Ctrl+Z undoes), **Grow / Shrink** moves the whole outline by N photo
-pixels. **Apply edits** rebuilds the cutout from your mask as drawn: SAM 3 and the matting do
-not run again, so they cannot undo an edit.
+removes (size slider; Ctrl+Z undoes, Ctrl+Y redoes), **Grow / Shrink** moves the whole outline
+by N photo pixels; the overlay opacity is adjustable and **Reset to model mask** brings back
+SAM 3's. **Apply mask** rebuilds the cutout from your mask as drawn: SAM 3 does not run again.
+Optional: keep the largest piece, fill small holes, and refine a band around the edge with the
+matting model (the only option that uses the GPU).
+
+**Preprocess** (optional, default None) hands Direct3D-S2 a neutral grey image that keeps the
+photo's light and shadow but not its colour markings: with the plain cutout, colour boundaries
+(a white blaze next to brown fur) come out as ridges and folds in the mesh. The classical mode
+clusters surface colours, divides each pixel's luminance by its colour's lit brightness, keeps
+small dark features (eyes, nose) dark and smooths the result; sliders re-run it live, and a
+before / after slider shows it next to the cutout with the colour-cluster and shading maps.
+Markings that differ only in brightness with no colour (black vs white, grey vs white) can
+stay as shading. Generate shows which image it will use, with a toggle back to the original
+cutout for A/B runs, and records `input_variant` and the preprocess options hash in its meta.
+Colours (part colours, export) always come from the original cutout, never the grey image.
 
 The API is documented, NDJSON event schema included, at http://localhost:8000/docs.
 
@@ -52,7 +67,7 @@ The API is documented, NDJSON event schema included, at http://localhost:8000/do
 
 Both ways need the model weights first. `scripts/download_models.py` fetches every model at the
 revision pinned in [models.lock.json](models.lock.json) into `IMG2PRINT_MODEL_DIR` (default
-`~/.cache/img2print/models`, ~11.4 GB), checks each file's SHA-256, and skips files that
+`~/.cache/img2print/models`, ~13.9 GB), checks each file's SHA-256, and skips files that
 already match. `--check` verifies without downloading.
 
 ### Docker
@@ -173,6 +188,7 @@ Not legal advice; read each licence before shipping anything. Details and source
 | Direct3D-S2 v1.1 | generate | MIT | MIT | Image encoder DINOv2 ViT-L/14-reg: Apache-2.0. |
 | P3-SAM | parts | Tencent Hunyuan 3D-Part Community License | same | **Not valid in the EU, UK or South Korea.** Contains Sonata weights under **CC-BY-NC 4.0**: treat as non-commercial. |
 | PartField | parts (fixed count) | NVIDIA License | NVIDIA License | **Non-commercial research / education only.** |
+| Marigold-IID lighting v1.1 | preprocess (model mode, optional) | Apache-2.0 | CreativeML OpenRAIL++-M | Use-based restrictions (OpenRAIL); fine-tuned from Stable Diffusion 2. |
 
 ## Development
 

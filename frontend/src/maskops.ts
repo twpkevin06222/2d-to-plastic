@@ -93,7 +93,7 @@ export async function decodeMask(png: Blob): Promise<Mask> {
   return { data, w: c.width, h: c.height }
 }
 
-/** Browser only: a Mask as a white-on-black PNG, what /api/segment/edit reads. */
+/** Browser only: a Mask as a white-on-black PNG, what /api/segment/apply-mask reads. */
 export function encodeMask(m: Mask): Promise<Blob> {
   const c = document.createElement('canvas')
   c.width = m.w

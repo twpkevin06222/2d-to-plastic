@@ -58,11 +58,11 @@ export function PartsPanel() {
             ? 'Click a part to select it, shift-click to add more.'
             : 'Click the model: the part under the cursor becomes a new part.'}
         </p>
-        <ProgressBar step={4} />
+        <ProgressBar step={5} />
       </section>
       {partInfo.length > 0 && (
         <section>
-          <StaleNote step={4} />
+          <StaleNote step={5} />
           <h3>Parts</h3>
           <ul className="parts">
             {partInfo.map((p) => (
@@ -96,7 +96,7 @@ export function PartsPanel() {
       )}
       <Palette />
       {partInfo.length > 0 && (
-        <button className="primary" onClick={() => set({ step: 5 })}>
+        <button className="primary" onClick={() => set({ step: 6 })}>
           Next: export
         </button>
       )}
