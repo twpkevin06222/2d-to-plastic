@@ -24,10 +24,16 @@ flowchart LR
 | Stage | Endpoint | Runs on | Time on an RTX 5090 |
 |---|---|---|---|
 | Segment | `POST /api/segment` | GPU, ~9 GB | ~1 s |
+| Mask edits | `POST /api/segment/edit` (photo + edited mask) | CPU | < 1 s |
 | Generate | `POST /api/generate` (NDJSON progress) | GPU, ~23 GB peak | 25 – 40 s at 512, 1 – 2 min at 1024 |
 | Print prep | `POST /api/postprocess` | CPU | 10 – 30 s |
 | Parts | `POST /api/parts`, `/parts/merge`, `/parts/reassign` | GPU, ~12 GB | 15 – 20 s |
 | Export | `POST /api/export` | CPU | ~1 s |
+
+After segmenting you can fix the mask by hand in the Segment step: **Brush** adds, **Eraser**
+removes (size slider; Ctrl+Z undoes), **Grow / Shrink** moves the whole outline by N photo
+pixels. **Apply edits** rebuilds the cutout from your mask as drawn: SAM 3 and the matting do
+not run again, so they cannot undo an edit.
 
 The API is documented, NDJSON event schema included, at http://localhost:8000/docs.
 

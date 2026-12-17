@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { stroke, type Mask } from './maskops'
 import { useStore, type Box } from './store'
 
 const loadImage = (url: string) =>
@@ -9,24 +10,16 @@ const loadImage = (url: string) =>
     img.src = url
   })
 
-/** The binary mask as a translucent accent-coloured layer. */
-async function tintedMask(url: string): Promise<HTMLCanvasElement> {
-  const img = await loadImage(url)
-  const c = document.createElement('canvas')
-  c.width = img.naturalWidth
-  c.height = img.naturalHeight
-  const g = c.getContext('2d')!
-  g.drawImage(img, 0, 0)
-  const d = g.getImageData(0, 0, c.width, c.height)
-  for (let i = 0; i < d.data.length; i += 4) {
-    const on = d.data[i] > 127
-    d.data[i] = 230
-    d.data[i + 1] = 60
-    d.data[i + 2] = 30
-    d.data[i + 3] = on ? 120 : 0
-  }
-  g.putImageData(d, 0, 0)
-  return c
+/** Draw the mask's rectangle [x0, y0, x1, y1] (inclusive) onto `layer` as a translucent
+ * accent colour. putImageData replaces pixels, so repeated strokes do not darken. */
+function tint(layer: HTMLCanvasElement, m: Mask, [x0, y0, x1, y1]: number[]) {
+  const w = x1 - x0 + 1
+  const h = y1 - y0 + 1
+  const img = new ImageData(w, h)
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++)
+      if (m.data[(y0 + y) * m.w + x0 + x]) img.data.set([230, 60, 30, 120], (y * w + x) * 4)
+  layer.getContext('2d')!.putImageData(img, x0, y0)
 }
 
 export function Dropzone() {
@@ -60,20 +53,43 @@ export function Dropzone() {
 }
 
 export function SegmentCanvas() {
-  const { image, seg, prompt, stale, set } = useStore()
+  const { image, seg, prompt, stale, set, maskEdit, maskTool, brushPx, busy } = useStore()
+  const { loadMask, snapshot, edited, undoMask } = useStore()
   const canvas = useRef<HTMLCanvasElement>(null)
   const [img, setImg] = useState<HTMLImageElement | null>(null)
-  const [tinted, setTinted] = useState<{ url: string; canvas: HTMLCanvasElement } | null>(null)
-  const mask = seg && tinted?.url === seg.mask.url ? tinted.canvas : null
+  const [tick, setTick] = useState(0) // redraw after a brush stroke
   const [drag, setDrag] = useState<Box | null>(null)
+  const [hover, setHover] = useState<[number, number] | null>(null) // canvas px, for the brush ring
+  const painting = useRef<[number, number] | null>(null) // last stroke point, photo px
   const [size, setSize] = useState({ w: 0, h: 0 })
+  const editing = !!maskEdit && maskTool !== 'view' && !busy
+  // The mask, tinted, at photo size: rebuilt on whole-mask changes; brush strokes draw into it.
+  const mask = useMemo(() => {
+    if (!maskEdit) return null
+    const c = document.createElement('canvas')
+    c.width = maskEdit.w
+    c.height = maskEdit.h
+    tint(c, maskEdit, [0, 0, maskEdit.w - 1, maskEdit.h - 1])
+    return c
+  }, [maskEdit?.rev]) // eslint-disable-line react-hooks/exhaustive-deps -- rev marks whole-mask changes
 
   useEffect(() => {
     if (image) loadImage(image.url).then(setImg)
   }, [image])
   useEffect(() => {
-    if (seg) tintedMask(seg.mask.url).then((canvas) => setTinted({ url: seg.mask.url, canvas }))
-  }, [seg])
+    loadMask()
+  }, [seg?.mask, loadMask])
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement
+      if ((e.ctrlKey || e.metaKey) && e.key === 'z' && !typing) {
+        e.preventDefault()
+        undoMask()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [undoMask])
   useEffect(() => {
     const el = canvas.current!.parentElement!
     const ro = new ResizeObserver(() => setSize({ w: el.clientWidth, h: el.clientHeight }))
@@ -109,7 +125,14 @@ export function SegmentCanvas() {
       g.strokeRect(ox + box[0] * fit, oy + box[1] * fit, (box[2] - box[0]) * fit, (box[3] - box[1]) * fit)
       g.setLineDash([])
     }
-    if (prompt.mode === 'points')
+    if (editing && hover) {
+      g.beginPath()
+      g.arc(hover[0], hover[1], brushPx / 2, 0, 2 * Math.PI)
+      g.lineWidth = 1.5
+      g.strokeStyle = '#fff'
+      g.stroke()
+    }
+    if (prompt.mode === 'points' && !editing)
       for (const [x, y, label] of prompt.points) {
         g.beginPath()
         g.arc(ox + x * fit, oy + y * fit, 7, 0, 2 * Math.PI)
@@ -119,7 +142,24 @@ export function SegmentCanvas() {
         g.strokeStyle = '#fff'
         g.stroke()
       }
-  }, [img, mask, size, fit, ox, oy, prompt, drag, stale])
+  }, [img, mask, size, fit, ox, oy, prompt, drag, stale, editing, hover, brushPx, tick])
+
+  const toCanvas = (e: React.PointerEvent): [number, number] => {
+    const r = canvas.current!.getBoundingClientRect()
+    return [e.clientX - r.left, e.clientY - r.top]
+  }
+  /** Photo px, unrounded, for smooth strokes. */
+  const toPhoto = (e: React.PointerEvent): [number, number] => {
+    const [cx, cy] = toCanvas(e)
+    return [(cx - ox) / fit, (cy - oy) / fit]
+  }
+  const paint = (from: [number, number], to: [number, number]) => {
+    const m = useStore.getState().maskEdit!
+    const rect = stroke(m, from[0], from[1], to[0], to[1], brushPx / 2 / fit, maskTool === 'brush' ? 1 : 0)
+    if (mask) tint(mask, m, rect)
+    painting.current = to
+    setTick((t) => t + 1)
+  }
 
   const toImage = (e: React.PointerEvent | React.MouseEvent): [number, number] => {
     const r = canvas.current!.getBoundingClientRect()
@@ -132,13 +172,21 @@ export function SegmentCanvas() {
   }
 
   return (
-    <div className={`segment-view mode-${prompt.mode}`}>
+    <div className={`segment-view ${editing ? 'mode-paint' : `mode-${prompt.mode}`}`}>
       <canvas
         ref={canvas}
         style={{ width: size.w, height: size.h }}
         onContextMenu={(e) => e.preventDefault()}
         onPointerDown={(e) => {
           if (!img) return
+          if (editing) {
+            canvas.current!.setPointerCapture(e.pointerId)
+            snapshot()
+            edited()
+            const p = toPhoto(e)
+            paint(p, p)
+            return
+          }
           const [x, y] = toImage(e)
           if (prompt.mode === 'points') {
             const label = e.button === 2 ? 0 : 1
@@ -149,9 +197,13 @@ export function SegmentCanvas() {
           }
         }}
         onPointerMove={(e) => {
-          if (drag) setDrag([drag[0], drag[1], ...toImage(e)])
+          if (editing) setHover(toCanvas(e))
+          if (editing && painting.current) paint(painting.current, toPhoto(e))
+          else if (drag) setDrag([drag[0], drag[1], ...toImage(e)])
         }}
+        onPointerLeave={() => setHover(null)}
         onPointerUp={() => {
+          painting.current = null
           if (!drag) return
           const [x0, y0, x1, y1] = drag
           setDrag(null)
@@ -159,10 +211,15 @@ export function SegmentCanvas() {
             set({ prompt: { ...prompt, box: [Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)] } })
         }}
       />
-      {img && prompt.mode === 'points' && (
+      {editing && (
+        <p className="overlay-hint">
+          {maskTool === 'brush' ? 'Paint to add to the mask' : 'Paint to remove from the mask'} · Ctrl+Z undo
+        </p>
+      )}
+      {img && !editing && prompt.mode === 'points' && (
         <p className="overlay-hint">Left click: include · right click: exclude</p>
       )}
-      {img && prompt.mode === 'box' && <p className="overlay-hint">Drag a box around the object</p>}
+      {img && !editing && prompt.mode === 'box' && <p className="overlay-hint">Drag a box around the object</p>}
     </div>
   )
 }

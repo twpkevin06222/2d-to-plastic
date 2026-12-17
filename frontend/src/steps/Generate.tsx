@@ -2,12 +2,15 @@ import { randomSeed, useStore } from '../store'
 import { NumberField, ProgressBar, StaleNote } from '../ui'
 
 export function GeneratePanel() {
-  const { genOpts: o, raw, rawMeta, busy, seg, set, runGenerate } = useStore()
+  const { genOpts: o, raw, rawMeta, busy, seg, maskEdit, set, runGenerate } = useStore()
   const patch = (p: Partial<typeof o>) => set({ genOpts: { ...o, ...p } })
   return (
     <>
       <section>
         <img className="cutout small" src={seg?.cutout.url} alt="input cutout" />
+        {maskEdit?.dirty && (
+          <p className="warn-note">Your mask edits are not applied: this uses the cutout without them.</p>
+        )}
         <label className="field" htmlFor="gen-res">
           <span>Resolution</span>
           <select

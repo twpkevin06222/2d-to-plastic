@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { api, ApiError, b64Blob, type PartInfo, type Report } from './api'
 import { assignFilaments, BAMBU_PLA_BASIC, filamentSlots, MAX_FILAMENTS } from './filaments'
+import { decodeMask, encodeMask, growShrink, type Mask } from './maskops'
 import { complete, FRESH, type Stale, type Step } from './stale'
 
 /** A pipeline artefact: its bytes, and an object URL for display (revoked when replaced). */
@@ -12,6 +13,16 @@ const drop = (...a: (Asset | null | undefined)[]) => {
 }
 
 export type PromptMode = 'auto' | 'text' | 'points' | 'box'
+export type MaskTool = 'view' | 'brush' | 'erase'
+const UNDO_STEPS = 10
+
+/** The segment mask being edited by hand. `rev` changes on every whole-mask change (load,
+ * grow / shrink, undo) so the canvas redraws; brush strokes redraw the canvas directly. */
+export interface MaskEdit extends Mask {
+  undo: Uint8Array[]
+  dirty: boolean // differs from the mask the current cutout was made from
+  rev: number
+}
 export type Point = [number, number, 0 | 1]
 export type Box = [number, number, number, number]
 
@@ -45,6 +56,10 @@ const initial = {
     hardEdge: false,
   },
   seg: null as SegResult | null,
+  maskEdit: null as MaskEdit | null,
+  maskTool: 'view' as MaskTool,
+  brushPx: 40, // on screen
+  growPx: 10, // photo pixels
   genOpts: { resolution: 512 as 512 | 1024, steps: 50, guidance: 7, seed: randomSeed() },
   raw: null as Asset | null,
   rawMeta: null as Record<string, unknown> | null,
@@ -92,6 +107,12 @@ export interface State extends Data {
   toast: (message: string, code?: string) => void
   dismiss: (id: number) => void
   runSegment: (maskIndex?: number) => Promise<void>
+  loadMask: () => Promise<void>
+  snapshot: () => void
+  edited: () => void
+  undoMask: () => void
+  growMask: (px: number) => void
+  applyMaskEdits: () => Promise<void>
   runGenerate: (newSeed?: boolean) => Promise<void>
   runPrep: () => Promise<void>
   runParts: (point?: [number, number, number]) => Promise<void>
@@ -140,6 +161,8 @@ export const useStore = create<State>()((set, get) => {
         saveOutputs: s.saveOutputs,
         genOpts: { ...s.genOpts, seed: randomSeed() },
         prepOpts: s.prepOpts,
+        brushPx: s.brushPx,
+        growPx: s.growPx,
         fmt: s.fmt,
         toasts: s.toasts,
         runId: runId(),
@@ -212,6 +235,56 @@ export const useStore = create<State>()((set, get) => {
           ),
           chosen: r.chosen,
         })
+        ranIn(r.run_dir)
+      })
+    },
+
+    loadMask: async () => {
+      const seg = get().seg
+      if (!seg) return set({ maskEdit: null })
+      const m = await decodeMask(seg.mask.blob)
+      if (get().seg?.mask !== seg.mask) return // replaced while decoding
+      const cur = get().maskEdit
+      // The mask just applied comes back unchanged: keep the undo history.
+      const same = cur && cur.w === m.w && cur.h === m.h && cur.data.every((v, i) => v === m.data[i])
+      set((s) => ({
+        maskEdit: { ...m, undo: same ? cur.undo : [], dirty: false, rev: (s.maskEdit?.rev ?? 0) + 1 },
+      }))
+    },
+    /** Call before changing maskEdit.data. */
+    snapshot: () => {
+      const m = get().maskEdit
+      if (m) set({ maskEdit: { ...m, undo: [...m.undo, m.data.slice()].slice(-UNDO_STEPS) } })
+    },
+    edited: () => {
+      const m = get().maskEdit
+      if (m && !m.dirty) set({ maskEdit: { ...m, dirty: true } })
+    },
+    undoMask: () => {
+      const m = get().maskEdit
+      const prev = m?.undo.at(-1)
+      if (!m || !prev) return
+      set({ maskEdit: { ...m, data: prev, undo: m.undo.slice(0, -1), dirty: true, rev: m.rev + 1 } })
+    },
+    growMask: (px) => {
+      get().snapshot()
+      const m = get().maskEdit
+      if (!m || !px) return
+      set({ maskEdit: { ...m, data: growShrink(m, px).data, dirty: true, rev: m.rev + 1 } })
+    },
+    applyMaskEdits: async () => {
+      const s = get()
+      if (!s.image || !s.seg || !s.maskEdit) return
+      const { image, maskEdit } = s
+      await task(1, async () => {
+        const opts = { ...(s.prompt.hardEdge ? { hard_edge: true } : {}), ...saving() }
+        const r = await api.segmentEdit(image.blob, await encodeMask(maskEdit), opts)
+        const png = (b: string) => b64Blob(b, 'image/png')
+        const cutout = asset(await png(r.cutout_png))
+        const mask = asset(await png(r.mask_png))
+        const old = get().seg!
+        drop(old.cutout, old.mask)
+        set((st) => ({ seg: { ...old, cutout, mask }, stale: complete(st.stale, 1) }))
         ranIn(r.run_dir)
       })
     },

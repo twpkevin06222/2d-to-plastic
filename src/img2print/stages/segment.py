@@ -60,6 +60,15 @@ class SegmentResult:
     meta: dict[str, float | int] = field(default_factory=dict)
 
 
+@dataclass
+class CutoutResult:
+    rgba_png: bytes
+    mask_png: bytes
+    bbox: tuple[int, int, int, int]
+    scale: float
+    meta: dict[str, float | int]
+
+
 def segment(
     image: Image.Image,
     prompt: SegmentPrompt,
@@ -97,6 +106,31 @@ def segment(
         mask_png=_png(_mask_img(mask)),
         candidates=[Candidate(_png(_preview(c.mask)), round(c.score, 4)) for c in cands],
         chosen=chosen,
+        bbox=box,
+        scale=scale,
+        meta={"width": image.width, "height": image.height, "out_size": OUT_SIZE},
+    )
+
+
+def cutout_from_mask(
+    image: Image.Image, mask: Image.Image, hard_edge: bool = False
+) -> CutoutResult:
+    """Cutout from a mask edited by hand (white = object). The mask is final: no SAM 3, and no
+    matting, which would pull the edge back to where it thinks the object is."""
+    image = ImageOps.exif_transpose(image).convert("RGB")
+    if mask.size != image.size:
+        raise ValueError(
+            f"mask is {mask.width}x{mask.height}, the photo {image.width}x{image.height}"
+        )
+    m = np.asarray(mask.convert("L")) >= 128
+    if not m.any():
+        raise ValueError("the mask is empty")
+    rgba, box, scale = frame(image, m.astype(np.float32))
+    if hard_edge:
+        rgba = harden(rgba)
+    return CutoutResult(
+        rgba_png=_png(rgba),
+        mask_png=_png(_mask_img(m)),
         bbox=box,
         scale=scale,
         meta={"width": image.width, "height": image.height, "out_size": OUT_SIZE},

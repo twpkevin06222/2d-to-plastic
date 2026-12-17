@@ -11,6 +11,14 @@ export interface SegmentResponse {
   meta: Record<string, number>
   run_dir: string | null
 }
+export interface SegmentEditResponse {
+  cutout_png: string
+  mask_png: string
+  bbox: [number, number, number, number]
+  scale: number
+  meta: Record<string, number>
+  run_dir: string | null
+}
 export interface GenerateData { glb: string; meta: Record<string, unknown>; run_dir: string | null }
 export interface Report {
   watertight: boolean
@@ -63,9 +71,12 @@ export class ApiError extends Error {
 
 export interface Saving { save_outputs: boolean; run_id: string }
 
-async function post(path: string, field: 'image' | 'glb', file: Blob, options: object) {
+async function post(
+  path: string, field: 'image' | 'glb', file: Blob, options: object, extra: Record<string, Blob> = {},
+) {
   const body = new FormData()
   body.append(field, file, field === 'glb' ? 'input.glb' : 'input.png')
+  for (const [name, blob] of Object.entries(extra)) body.append(name, blob, `${name}.png`)
   body.append('options', JSON.stringify(options))
   let r: Response
   try {
@@ -88,8 +99,10 @@ async function httpError(r: Response): Promise<ApiError> {
   return new ApiError(typeof d === 'string' ? d : `HTTP ${r.status}`, `http_${r.status}`)
 }
 
-async function json<T>(path: string, field: 'image' | 'glb', file: Blob, options: object) {
-  return (await (await post(path, field, file, options)).json()) as T
+async function json<T>(
+  path: string, field: 'image' | 'glb', file: Blob, options: object, extra?: Record<string, Blob>,
+) {
+  return (await (await post(path, field, file, options, extra)).json()) as T
 }
 
 /** POST, then follow the NDJSON events: progress to onProgress, the result returned, an error
@@ -118,6 +131,8 @@ export async function b64Blob(b64: string, type: string): Promise<Blob> {
 
 export const api = {
   segment: (image: Blob, o: object) => json<SegmentResponse>('/api/segment', 'image', image, o),
+  segmentEdit: (image: Blob, mask: Blob, o: object) =>
+    json<SegmentEditResponse>('/api/segment/edit', 'image', image, o, { mask }),
   generate: (cutout: Blob, o: object, p: (p: Progress) => void) =>
     stream<GenerateData>('/api/generate', 'image', cutout, o, p),
   postprocess: (glb: Blob, o: object) =>

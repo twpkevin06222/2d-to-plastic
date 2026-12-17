@@ -182,3 +182,30 @@ def test_segment_hard_edge_option(mocked: dict, monkeypatch: pytest.MonkeyPatch)
     hard = png(segment(photo(), prompt, lambda pct, msg: None, hard_edge=True).rgba_png)[..., 3]
     assert ((plain > 0) & (plain < 255)).any()
     assert set(np.unique(hard)) == {0, 255}
+
+
+def test_cutout_from_mask_follows_the_edited_mask_exactly() -> None:
+    mask = Image.fromarray(np.where(disc(), 255, 0).astype(np.uint8))
+    painted = np.asarray(mask).copy()
+    painted[CY - 5 : CY + 5, CX + R : CX + R + 40] = 255  # brushed on: a bar SAM 3 never saw
+    r = seg.cutout_from_mask(photo(), Image.fromarray(painted))
+
+    assert r.bbox == (CX - R, CY - R, CX + R + 40, CY + R + 1)
+    assert (png(r.mask_png) > 0).sum() == (painted > 0).sum()
+    out = png(r.rgba_png)
+    assert out.shape == (518, 518, 4) and out[259, 259, 3] == 255
+
+
+def test_cutout_from_mask_validates_size_and_content() -> None:
+    with pytest.raises(ValueError, match="mask is 10x10"):
+        seg.cutout_from_mask(photo(), Image.new("L", (10, 10), 255))
+    with pytest.raises(ValueError, match="empty"):
+        seg.cutout_from_mask(photo(), Image.new("L", (W, H)))
+
+
+def test_cutout_from_mask_hard_edge() -> None:
+    mask = Image.fromarray(np.where(disc(), 255, 0).astype(np.uint8))
+    soft = png(seg.cutout_from_mask(photo(), mask).rgba_png)[..., 3]
+    hard = png(seg.cutout_from_mask(photo(), mask, hard_edge=True).rgba_png)[..., 3]
+    assert ((soft > 0) & (soft < 255)).any()  # the 518 px resize softens the edge
+    assert set(np.unique(hard)) == {0, 255}
