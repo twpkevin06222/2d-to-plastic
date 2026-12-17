@@ -28,6 +28,7 @@ How the numbers were taken:
 | Direct3D-S2 v1.1, 1024 | same | ✅ | 19.8 – 22.7 GB | 64 – 130 s | same |
 | P3-SAM | `Tencent-Hunyuan/Hunyuan3D-Part@e96be06` | ⚠️ | 12.3 GB (`prompt_bs=8`) | 8 – 10 s / 20k-face mesh | Tencent Hunyuan 3D-Part Community / same, **+ Sonata CC-BY-NC 4.0** |
 | PartField | `nv-tlabs/PartField@373025d` | ⚠️ | 2.6 GB (20k faces), 10.9 GB (100k) | ~2.3 s / mesh features + ~2.2 s / mesh clustering (CPU) | NVIDIA License (**non-commercial**) / same |
+| Marigold-IID lighting v1.1 (optional) | diffusers 0.43.0 `MarigoldIntrinsicsPipeline`, HF `08c3930` | ✅ | 3.8 GB | 0.2 – 0.3 s / cutout (0.7 s first call) | Apache-2.0 / CreativeML OpenRAIL++-M |
 
 ⚠️ means it runs on this stack, but with a caveat that needs a decision:
 
@@ -53,6 +54,7 @@ Not legal advice; read each licence before shipping anything.
 | Direct3D-S2 | MIT | MIT (`wushuang98/Direct3D-S2`) | Its image encoder DINOv2 ViT-L/14-reg is fetched by `torch.hub` (Apache-2.0). |
 | P3-SAM | Tencent Hunyuan 3D-Part Community License | same (`tencent/Hunyuan3D-Part`) | **Does not apply in the EU, UK or South Korea.** Distribution needs the licence + NOTICE text; must not imply Tencent endorsement. The checkpoint contains the full Sonata backbone (453 `sonata.*` tensors), fine-tuned from Sonata weights that are **CC-BY-NC 4.0**, so treat P3-SAM as non-commercial. Sonata code is Apache-2.0. |
 | PartField | NVIDIA License | NVIDIA License (`mikaelaangel/partfield-ckpt`, linked from the official README) | **Non-commercial research/education only.** The PartNet-trained model is not released. |
+| Marigold-IID | Apache-2.0 (diffusers pipeline and `prs-eth/Marigold`) | CreativeML OpenRAIL++-M (`prs-eth/marigold-iid-lighting-v1-1`, per its model card) | Commercial use allowed, with the OpenRAIL use-based restrictions (attachment A), which must be passed on to users. Fine-tuned from Stable Diffusion 2 (same licence family). |
 
 Fixture images: public domain / CC0, sources in `tests/fixtures/images/LICENSES.md`.
 
@@ -88,9 +90,10 @@ uv run python -m scripts.spike.birefnet      # also rewrites tests/fixtures/cuto
 uv run python -m scripts.spike.direct3d_s2   # reads cutouts, rewrites tests/fixtures/meshes/
 uv run python -m scripts.spike.p3sam         # reads meshes
 uv run python -m scripts.spike.partfield     # reads meshes
+uv run python -m scripts.spike.marigold_iid [extra cutout.png ...]   # reads cutouts
 ```
 
-Weights total 10.2 GB (+1.2 GB DINOv2).
+Weights total 12.7 GB (+1.2 GB DINOv2), of which Marigold-IID (optional) 2.5 GB.
 
 ## Source-built packages
 
@@ -323,6 +326,58 @@ faces). P3-SAM auto, seed 42, `prompt_bs=8`: 15 – 16 s per mesh, including loa
   2.6 GB, 100k faces 10.9 GB, 300k faces OOM, 474k OOM. The parts stage must run on a copy
   decimated to ≤ ~100k faces and transfer labels back, or lower `n_point_per_face`.
 - 3 fixture meshes: features 7.0 s (incl. Lightning start-up), clustering 6.7 s on CPU.
+
+### Marigold-IID (preprocess stage, model mode)
+
+Evaluated 2026-12-17 for the preprocess stage's "remove colour, keep shading": an intrinsic
+image decomposition whose shading layer replaces the classical estimate.
+
+- Candidates: **Marigold-IID lighting v1.1** (`prs-eth/marigold-iid-lighting-v1-1`: albedo,
+  shading, residual) and its appearance variant (albedo, roughness, metallicity: no shading
+  layer, so not useful here). **RGB↔X** (Zeng et al., 2024) was not tried: Marigold met the
+  need on this stack with no new dependency; check RGB↔X's licence before evaluating it.
+- Install: nothing new. `diffusers` 0.43.0 (already a Direct3D-S2 pin) ships
+  `MarigoldIntrinsicsPipeline`; it loads the fp16 variant (`variant="fp16"`), 2.5 GB.
+  `accelerate` is not installed, so diffusers warns and loads with `low_cpu_mem_usage=False`
+  (harmless, 2.7 s).
+- **Input**: RGB (the cutout, white under alpha 0), resized internally to 768 on the longest
+  side, 4 denoising steps (`default_denoising_steps`), seed 0. **Output**: `prediction`
+  (3, H, W, 3) at input size in [0, 1], in target order albedo, shading, residual; all three
+  in **linear** space, shading **up to scale** (`model_index.json` `target_properties`). The
+  adapter (`adapters/intrinsic.py`) takes the shading's luminance and divides it by its 70th
+  percentile inside the alpha, so 1 = lit, as the classical estimate.
+- Peak 3.8 GB, 0.21 – 0.31 s per 512 px cutout (0.74 s first call); load 2.7 s, 2.4 GB.
+- Results (`outputs/spike/marigold_iid/`): on a brown/white dog the markings disappear almost
+  completely and the eyes and nose stay dark (with the stage's dark-feature step); the classical
+  mode leaves the brown fur a textured mid grey. On the toy car the model also removes the
+  black-on-white "1" decal, which the classical mode keeps (no colour difference, only
+  brightness). The model's result is flatter (lower contrast); `shading_gain` / `shading_gamma`
+  compensate.
+- Optional: `available()` is true only when the weights are in `IMG2PRINT_MODEL_DIR`;
+  `/api/models/status` reports it per model and the UI shows the mode only then. It runs under
+  the GPU lock; 3.8 GB fits next to SAM 3 + BiRefNet, not next to Direct3D-S2 at its peak (the
+  ModelManager evicts it).
+
+### Preprocess stage, classical mode (2026-12-17)
+
+Findings while building `stages/preprocess.py` (CPU, no model):
+
+- Chromaticity alone does not separate dark brown from white fur on the dog: the dark pixels'
+  chromaticity is noise. A 7 px median on the colour (at ≤ 512 px) plus Lab L* next to r, g,
+  a*, b* (all z-scored) gives two clean clusters. L* in the features can split one colour by
+  its shading; the albedo estimate below makes such a split nearly harmless.
+- A cluster's 70th-percentile luminance as its albedo leaves a step at colour boundaries when
+  the two colours are lit differently (32 % on a sphere lit from the side, brown left half,
+  white right half). Each pair of adjacent clusters' albedo ratio is read across their shared
+  boundary instead (6 – 14 px off it, at 1024 px, past the mixed pixels), solved in log space
+  with the percentiles as a weak prior: step under 1 %, shading correlation 0.99, also under a
+  teal light.
+- Silhouette scores on the dog are flat (0.36 – 0.40 for k = 2 – 5); auto takes the fewest
+  clusters within 0.05 of the best (k = 2 on the dog and the test spheres).
+- Dark features (eyes, nose): small blobs below the 10th percentile and an absolute threshold
+  that are also 3× darker than the ring around them; specks in dark fur are joined by a 5 px
+  closing first, so they count as albedo.
+- 0.4 s per 518 px cutout, 1.5 s at 1024 px (k-means at ≤ 512 px, masked bilateral at full size).
 
 ## Consequences for the pipeline design
 

@@ -2,12 +2,25 @@ import { randomSeed, useStore } from '../store'
 import { NumberField, ProgressBar, StaleNote } from '../ui'
 
 export function GeneratePanel() {
-  const { genOpts: o, raw, rawMeta, busy, seg, maskEdit, set, runGenerate } = useStore()
+  const { genOpts: o, raw, rawMeta, busy, pre, useCutout, maskEdit, set, runGenerate, genInput, setUseCutout } = useStore()
+  const input = genInput()
   const patch = (p: Partial<typeof o>) => set({ genOpts: { ...o, ...p } })
   return (
     <>
       <section>
-        <img className="cutout small" src={seg?.cutout.url} alt="input cutout" />
+        <div className="gen-input">
+          <img className="cutout small" src={input?.asset.url} alt="generate input" />
+          <span id="gen-input-label">
+            Input: {input?.variant === 'cutout' ? 'original cutout' : 'colour removed, shading kept'}
+            {input?.variant === 'shading_model' && ' (model)'}
+          </span>
+        </div>
+        {pre && (
+          <label className="check">
+            <input id="use-cutout" type="checkbox" checked={useCutout} onChange={(e) => setUseCutout(e.target.checked)} />
+            Use the original cutout instead (A/B)
+          </label>
+        )}
         {maskEdit?.dirty && (
           <p className="warn-note">Your mask edits are not applied: this uses the cutout without them.</p>
         )}
@@ -45,11 +58,11 @@ export function GeneratePanel() {
             Regenerate with new seed
           </button>
         )}
-        <ProgressBar step={2} />
+        <ProgressBar step={3} />
       </section>
       {raw && rawMeta && (
         <section>
-          <StaleNote step={2} />
+          <StaleNote step={3} />
           <dl className="facts">
             <dt>Faces</dt>
             <dd>{Number(rawMeta.faces).toLocaleString()}</dd>
@@ -59,10 +72,12 @@ export function GeneratePanel() {
                 <dd>{String(rawMeta.seconds)} s</dd>
               </>
             )}
+            <dt>Input</dt>
+            <dd>{String(rawMeta.input_variant ?? 'cutout')}</dd>
             <dt>Seed</dt>
             <dd>{String(rawMeta.seed ?? o.seed)}</dd>
           </dl>
-          <button className="primary" onClick={() => set({ step: 3 })}>
+          <button className="primary" onClick={() => set({ step: 4 })}>
             Next: print prep
           </button>
         </section>

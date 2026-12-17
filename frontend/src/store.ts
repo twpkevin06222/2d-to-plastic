@@ -20,6 +20,7 @@ const UNDO_STEPS = 10
  * grow / shrink, undo) so the canvas redraws; brush strokes redraw the canvas directly. */
 export interface MaskEdit extends Mask {
   undo: Uint8Array[]
+  redo: Uint8Array[]
   dirty: boolean // differs from the mask the current cutout was made from
   rev: number
 }
@@ -28,12 +29,32 @@ export type Box = [number, number, number, number]
 
 export interface SegResult {
   cutout: Asset
-  mask: Asset
+  mask: Asset // the mask the cutout was made from
+  modelMask: Asset // SAM 3's, before hand edits
   candidates: { asset: Asset; score: number }[]
   chosen: number
 }
 
 export interface Toast { id: number; message: string; code: string }
+
+export type PreMode = 'none' | 'shading_classical' | 'shading_model'
+export interface PreOpts {
+  mode: PreMode
+  tint_rgb: [number, number, number]
+  smoothing: number
+  keep_dark_features: boolean
+  shading_gain: number
+  shading_gamma: number
+  n_albedo_clusters: 'auto' | number
+}
+/** The preprocessed image (colour removed), with its debug maps. The cutout stays in seg. */
+export interface PreResult {
+  image: Asset
+  clusters: Asset
+  shading: Asset
+  meta: { mode: PreMode; options_hash: string; clusters: { mean_rgb: number[]; fraction: number }[] } & Record<string, unknown>
+}
+export const PRE_DEBOUNCE_MS = 300
 
 export const randomSeed = () => Math.floor(Math.random() * 2 ** 31)
 
@@ -59,7 +80,21 @@ const initial = {
   maskEdit: null as MaskEdit | null,
   maskTool: 'view' as MaskTool,
   brushPx: 40, // on screen
+  maskOpacity: 0.5,
+  /** /api/segment/apply-mask options, besides the prompt's hard edge */
+  maskOpts: { keep_largest: false, fill_small_holes: false, matte_edge: false },
   growPx: 10, // photo pixels
+  preOpts: {
+    mode: 'none',
+    tint_rgb: [204, 199, 191],
+    smoothing: 0.5,
+    keep_dark_features: true,
+    shading_gain: 1,
+    shading_gamma: 1,
+    n_albedo_clusters: 'auto',
+  } as PreOpts,
+  pre: null as PreResult | null,
+  useCutout: false, // A/B: generate from the cutout even when a preprocessed image exists
   genOpts: { resolution: 512 as 512 | 1024, steps: 50, guidance: 7, seed: randomSeed() },
   raw: null as Asset | null,
   rawMeta: null as Record<string, unknown> | null,
@@ -99,6 +134,13 @@ export interface State extends Data {
   set: (patch: Partial<Data>) => void
   setImage: (file: Blob) => void
   setSeg: (seg: SegResult) => void
+  setPre: (pre: PreResult | null) => void
+  setPreOpts: (patch: Partial<PreOpts>) => void
+  setUseCutout: (on: boolean) => void
+  /** what Generate will send: the preprocessed image, or the cutout */
+  genInput: () => { asset: Asset; variant: 'cutout' | PreMode; hash: string | null } | null
+  runPreprocess: () => Promise<void>
+  schedulePreprocess: () => void
   setRaw: (glb: Blob, meta: Record<string, unknown>) => void
   setPrint: (glb: Blob, report: Report) => void
   setParts: (glb: Blob, parts: PartInfo[], meta: Record<string, unknown>) => void
@@ -111,6 +153,8 @@ export interface State extends Data {
   snapshot: () => void
   edited: () => void
   undoMask: () => void
+  redoMask: () => void
+  resetMask: () => Promise<void>
   growMask: (px: number) => void
   applyMaskEdits: () => Promise<void>
   runGenerate: (newSeed?: boolean) => Promise<void>
@@ -121,6 +165,16 @@ export interface State extends Data {
 }
 
 let toastId = 0
+let preCtrl: AbortController | null = null
+let preTimer: ReturnType<typeof setTimeout> | undefined
+/** A new cutout: later steps are stale, except Preprocess "None", which is done at once. */
+const segmented = (s: State): Stale => {
+  const st = complete(s.stale, 1)
+  return s.preOpts.mode === 'none' ? complete(st, 2) : st
+}
+const dropPre = (p: PreResult | null) => {
+  if (p) drop(p.image, p.clusters, p.shading)
+}
 
 export const useStore = create<State>()((set, get) => {
   /** Run a server step: one at a time in this client; errors become toasts. */
@@ -154,14 +208,18 @@ export const useStore = create<State>()((set, get) => {
     setImage: (file) => {
       const s = get()
       drop(s.image, s.raw, s.print, s.parts)
-      if (s.seg) drop(s.seg.cutout, s.seg.mask, ...s.seg.candidates.map((c) => c.asset))
+      dropPre(s.pre)
+      if (s.seg) drop(s.seg.cutout, s.seg.mask, s.seg.modelMask, ...s.seg.candidates.map((c) => c.asset))
       set({
         ...initial,
         palette: s.palette,
         saveOutputs: s.saveOutputs,
         genOpts: { ...s.genOpts, seed: randomSeed() },
+        preOpts: s.preOpts,
         prepOpts: s.prepOpts,
         brushPx: s.brushPx,
+        maskOpacity: s.maskOpacity,
+        maskOpts: s.maskOpts,
         growPx: s.growPx,
         fmt: s.fmt,
         toasts: s.toasts,
@@ -172,16 +230,67 @@ export const useStore = create<State>()((set, get) => {
 
     setSeg: (seg) => {
       const old = get().seg
-      if (old) drop(old.cutout, old.mask, ...old.candidates.map((c) => c.asset))
-      set((s) => ({ seg, stale: complete(s.stale, 1) }))
+      if (old) drop(old.cutout, old.mask, old.modelMask, ...old.candidates.map((c) => c.asset))
+      dropPre(get().pre)
+      set((s) => ({ seg, pre: null, stale: segmented(s) }))
+    },
+    setPre: (pre) => {
+      dropPre(get().pre)
+      set((s) => ({ pre, stale: complete(s.stale, 2) }))
+    },
+    setPreOpts: (patch) => {
+      // Generate onward no longer matches; the preprocess step re-runs (debounced). A result of
+      // another mode is dropped, not shown as stale.
+      const s = get()
+      const pre = patch.mode && patch.mode !== s.preOpts.mode ? null : s.pre
+      if (!pre) dropPre(s.pre)
+      set({ preOpts: { ...s.preOpts, ...patch }, pre, stale: { ...complete(s.stale, 2), 2: !!pre } })
+    },
+    setUseCutout: (on) => set((s) => ({ useCutout: on, stale: complete(s.stale, 2) })),
+    genInput: () => {
+      const s = get()
+      if (!s.seg) return null
+      if (s.useCutout || s.preOpts.mode === 'none' || !s.pre) return { asset: s.seg.cutout, variant: 'cutout', hash: null }
+      return { asset: s.pre.image, variant: s.pre.meta.mode, hash: s.pre.meta.options_hash }
+    },
+
+    runPreprocess: async () => {
+      preCtrl?.abort()
+      const s = get()
+      if (!s.seg || (s.busy && s.busy !== 2)) return
+      if (s.preOpts.mode === 'none') return get().setPre(null)
+      const ctrl = new AbortController()
+      preCtrl = ctrl
+      set({ busy: 2, progress: null })
+      try {
+        const r = await api.preprocess(s.seg.cutout.blob, { ...s.preOpts, ...saving() }, onProgress, ctrl.signal)
+        const png = (b: string) => b64Blob(b, 'image/png')
+        const [image, clusters, shading] = await Promise.all([png(r.rgba_png), png(r.clusters_png!), png(r.shading_png!)])
+        if (ctrl.signal.aborted) return
+        get().setPre({ image: asset(image), clusters: asset(clusters), shading: asset(shading), meta: r.meta as PreResult['meta'] })
+        ranIn(r.run_dir)
+      } catch (e) {
+        if (ctrl.signal.aborted) return
+        const err = e instanceof ApiError ? e : new ApiError(String(e), 'client_error')
+        get().toast(err.message, err.code)
+      } finally {
+        if (preCtrl === ctrl) {
+          preCtrl = null
+          set({ busy: null, progress: null })
+        }
+      }
+    },
+    schedulePreprocess: () => {
+      clearTimeout(preTimer)
+      preTimer = setTimeout(() => get().runPreprocess(), PRE_DEBOUNCE_MS)
     },
     setRaw: (glb, meta) => {
       drop(get().raw)
-      set((s) => ({ raw: asset(glb), rawMeta: meta, stale: complete(s.stale, 2) }))
+      set((s) => ({ raw: asset(glb), rawMeta: meta, stale: complete(s.stale, 3) }))
     },
     setPrint: (glb, report) => {
       drop(get().print)
-      set((s) => ({ print: asset(glb), report, stale: complete(s.stale, 3) }))
+      set((s) => ({ print: asset(glb), report, stale: complete(s.stale, 4) }))
     },
     setParts: (glb, parts, meta) => {
       drop(get().parts)
@@ -192,7 +301,7 @@ export const useStore = create<State>()((set, get) => {
         selected: [],
         hovered: null,
         colorMap: assignFilaments(parts.map((p) => p.color), s.colorMap, s.palette.length),
-        stale: complete(s.stale, 4),
+        stale: complete(s.stale, 5),
       }))
     },
 
@@ -227,9 +336,11 @@ export const useStore = create<State>()((set, get) => {
       await task(1, async () => {
         const r = await api.segment(s.image!.blob, opts)
         const png = (b: string) => b64Blob(b, 'image/png')
+        const mask = asset(await png(r.mask_png))
         get().setSeg({
           cutout: asset(await png(r.cutout_png)),
-          mask: asset(await png(r.mask_png)),
+          mask,
+          modelMask: mask,
           candidates: await Promise.all(
             r.candidates.map(async (c) => ({ asset: asset(await png(c.preview_png)), score: c.score })),
           ),
@@ -248,13 +359,19 @@ export const useStore = create<State>()((set, get) => {
       // The mask just applied comes back unchanged: keep the undo history.
       const same = cur && cur.w === m.w && cur.h === m.h && cur.data.every((v, i) => v === m.data[i])
       set((s) => ({
-        maskEdit: { ...m, undo: same ? cur.undo : [], dirty: false, rev: (s.maskEdit?.rev ?? 0) + 1 },
+        maskEdit: {
+          ...m,
+          undo: same ? cur.undo : [],
+          redo: same ? cur.redo : [],
+          dirty: false,
+          rev: (s.maskEdit?.rev ?? 0) + 1,
+        },
       }))
     },
     /** Call before changing maskEdit.data. */
     snapshot: () => {
       const m = get().maskEdit
-      if (m) set({ maskEdit: { ...m, undo: [...m.undo, m.data.slice()].slice(-UNDO_STEPS) } })
+      if (m) set({ maskEdit: { ...m, undo: [...m.undo, m.data.slice()].slice(-UNDO_STEPS), redo: [] } })
     },
     edited: () => {
       const m = get().maskEdit
@@ -264,7 +381,24 @@ export const useStore = create<State>()((set, get) => {
       const m = get().maskEdit
       const prev = m?.undo.at(-1)
       if (!m || !prev) return
-      set({ maskEdit: { ...m, data: prev, undo: m.undo.slice(0, -1), dirty: true, rev: m.rev + 1 } })
+      const redo = [...m.redo, m.data]
+      set({ maskEdit: { ...m, data: prev, undo: m.undo.slice(0, -1), redo, dirty: true, rev: m.rev + 1 } })
+    },
+    redoMask: () => {
+      const m = get().maskEdit
+      const next = m?.redo.at(-1)
+      if (!m || !next) return
+      const undo = [...m.undo, m.data].slice(-UNDO_STEPS)
+      set({ maskEdit: { ...m, data: next, undo, redo: m.redo.slice(0, -1), dirty: true, rev: m.rev + 1 } })
+    },
+    resetMask: async () => {
+      const seg = get().seg
+      if (!seg) return
+      const m = await decodeMask(seg.modelMask.blob)
+      const cur = get().maskEdit
+      if (!cur || cur.w !== m.w || cur.h !== m.h) return
+      get().snapshot()
+      set({ maskEdit: { ...get().maskEdit!, data: m.data, dirty: true, rev: cur.rev + 1 } })
     },
     growMask: (px) => {
       get().snapshot()
@@ -277,14 +411,15 @@ export const useStore = create<State>()((set, get) => {
       if (!s.image || !s.seg || !s.maskEdit) return
       const { image, maskEdit } = s
       await task(1, async () => {
-        const opts = { ...(s.prompt.hardEdge ? { hard_edge: true } : {}), ...saving() }
+        const opts = { ...s.maskOpts, hard_edge: s.prompt.hardEdge, ...saving() }
         const r = await api.segmentEdit(image.blob, await encodeMask(maskEdit), opts)
         const png = (b: string) => b64Blob(b, 'image/png')
         const cutout = asset(await png(r.cutout_png))
         const mask = asset(await png(r.mask_png))
         const old = get().seg!
-        drop(old.cutout, old.mask)
-        set((st) => ({ seg: { ...old, cutout, mask }, stale: complete(st.stale, 1) }))
+        drop(old.cutout, old.mask === old.modelMask ? null : old.mask)
+        dropPre(get().pre)
+        set((st) => ({ seg: { ...old, cutout, mask }, pre: null, stale: segmented(st) }))
         ranIn(r.run_dir)
       })
     },
@@ -292,9 +427,11 @@ export const useStore = create<State>()((set, get) => {
     runGenerate: async (newSeed) => {
       if (newSeed) set((s) => ({ genOpts: { ...s.genOpts, seed: randomSeed() } }))
       const s = get()
-      if (!s.seg) return
-      await task(2, async () => {
-        const r = await api.generate(s.seg!.cutout.blob, { ...s.genOpts, ...saving() }, onProgress)
+      const input = s.genInput()
+      if (!input) return
+      await task(3, async () => {
+        const opts = { ...s.genOpts, input_variant: input.variant, preprocess_hash: input.hash, ...saving() }
+        const r = await api.generate(input.asset.blob, opts, onProgress)
         get().setRaw(await b64Blob(r.glb, 'model/gltf-binary'), r.meta)
         ranIn(r.run_dir)
       })
@@ -303,7 +440,7 @@ export const useStore = create<State>()((set, get) => {
     runPrep: async () => {
       const s = get()
       if (!s.raw) return
-      await task(3, async () => {
+      await task(4, async () => {
         set({ progress: { pct: 0, msg: 'repairing, scaling and checking' } })
         const r = await api.postprocess(s.raw!.blob, { ...s.prepOpts, ...saving() })
         get().setPrint(await b64Blob(r.glb, 'model/gltf-binary'), r.report)
@@ -318,7 +455,7 @@ export const useStore = create<State>()((set, get) => {
       const opts = point
         ? { mode: 'click', points: [point], granularity: s.granularity }
         : { mode: 'auto', n_parts: s.nParts }
-      await task(4, async () => {
+      await task(5, async () => {
         const r = await api.parts(input.blob, { ...opts, ...saving() }, onProgress)
         get().setParts(await b64Blob(r.glb, 'model/gltf-binary'), r.parts, r.meta)
         ranIn(r.run_dir)
@@ -328,7 +465,7 @@ export const useStore = create<State>()((set, get) => {
     mergeSelected: async () => {
       const s = get()
       if (!s.parts || s.selected.length < 2) return
-      await task(4, async () => {
+      await task(5, async () => {
         const r = await api.merge(s.parts!.blob, { part_ids: s.selected, ...saving() })
         get().setParts(await b64Blob(r.glb, 'model/gltf-binary'), r.parts, r.meta)
         ranIn(r.run_dir)
@@ -339,7 +476,7 @@ export const useStore = create<State>()((set, get) => {
       const s = get()
       if (!s.parts) return null
       const { partSlot } = filamentSlots(partColors(s))
-      return task(5, async () => {
+      return task(6, async () => {
         const r = await api.export(s.parts!.blob, {
           colors: partColors(s),
           filament_map: partSlot,

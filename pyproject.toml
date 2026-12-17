@@ -21,6 +21,7 @@ dependencies = [
     "pymeshlab",
     "manifold3d",
     "lxml",
+    "scikit-learn",  # preprocess: k-means and silhouette score
 ]
 
 [dependency-groups]
@@ -53,7 +54,6 @@ models = [
     "addict",
     "fpsample",
     "numba",
-    "scikit-learn",
     "safetensors",
     # PartField
     "lightning",
@@ -158,10 +158,16 @@ module = ["img2print.core.*", "img2print.mesh.*"]
 strict = true
 
 [[tool.mypy.overrides]]
-module = ["trimesh.*", "pymeshlab.*", "manifold3d.*", "scipy.*", "sam3.*", "transformers", "transformers.*", "direct3d_s2.*", "models.*", "auto_mask"]
+module = ["trimesh.*", "pymeshlab.*", "manifold3d.*", "scipy.*", "sam3.*", "transformers", "transformers.*", "direct3d_s2.*", "models.*", "auto_mask", "sklearn.*"]
 ignore_missing_imports = true
 
 # trimesh ships partial, inconsistent hints (load -> Geometry, untyped helpers); treat it as Any.
 [[tool.mypy.overrides]]
 module = ["trimesh", "trimesh.*"]
 follow_imports = "skip"
+
+# diffusers is only in the `models` group (not installed in CI); typed as Any either way.
+[[tool.mypy.overrides]]
+module = ["diffusers", "diffusers.*"]
+follow_imports = "skip"
+ignore_missing_imports = true

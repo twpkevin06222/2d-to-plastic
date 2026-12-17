@@ -209,3 +209,25 @@ def test_cutout_from_mask_hard_edge() -> None:
     hard = png(seg.cutout_from_mask(photo(), mask, hard_edge=True).rgba_png)[..., 3]
     assert ((soft > 0) & (soft < 255)).any()  # the 518 px resize softens the edge
     assert set(np.unique(hard)) == {0, 255}
+
+
+def test_cutout_from_mask_optional_cleanup() -> None:
+    m = np.where(disc(), 255, 0).astype(np.uint8)
+    m[5:10, 5:10] = 255  # stray blob
+    m[CY, CX] = 0  # pinhole
+    raw = seg.cutout_from_mask(photo(), Image.fromarray(m))
+    clean = seg.cutout_from_mask(
+        photo(), Image.fromarray(m), keep_largest=True, fill_small_holes=True
+    )
+    assert raw.bbox[0] == 5 and clean.bbox == (CX - R, CY - R, CX + R + 1, CY + R + 1)
+    assert png(raw.mask_png)[CY, CX] == 0 and png(clean.mask_png)[CY, CX] == 255
+
+
+def test_cutout_from_mask_mattes_only_the_edge_band(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(matting, "refine", lambda image, m: np.full(m.shape, 0.5, np.float32))
+    mask = Image.fromarray(np.where(disc(), 255, 0).astype(np.uint8))
+    a = png(seg.cutout_from_mask(photo(), mask, matte_edge=True).rgba_png)[..., 3]
+    plain = png(seg.cutout_from_mask(photo(), mask).rgba_png)[..., 3]
+    assert a[259, 259] == 255  # inside the band: the mask, not the matte's 0.5
+    assert a[0, 0] == 0  # outside the band
+    assert (a == 128).sum() > 100 and (a != plain).any()  # the band took the matte

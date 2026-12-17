@@ -87,7 +87,7 @@ async def post(
         if options is None
         else {"options": options if isinstance(options, str) else json.dumps(options)}
     )
-    field = "image" if path in ("/api/segment", "/api/generate") else "glb"
+    field = "image" if path in ("/api/segment", "/api/generate", "/api/preprocess") else "glb"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
         return await c.post(path, files={field: ("in", file)}, data=data, **kw)
 
@@ -95,7 +95,9 @@ async def post(
 async def post_edit(image: bytes, mask: bytes, options: dict[str, Any]) -> httpx.Response:
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
         files = {"image": ("in", image), "mask": ("mask.png", mask)}
-        return await c.post("/api/segment/edit", files=files, data={"options": json.dumps(options)})
+        return await c.post(
+            "/api/segment/apply-mask", files=files, data={"options": json.dumps(options)}
+        )
 
 
 def gray(size: tuple[int, int], box: tuple[int, int, int, int]) -> bytes:
@@ -139,6 +141,18 @@ async def test_segment_edit_rejects_a_mask_of_the_wrong_size_or_type() -> None:
     r = await post_edit(photo, gray((4, 4), (0, 0, 0, 0)), {})
     assert r.status_code == 422 and "empty" in r.json()["detail"]["message"]
     assert (await post_edit(photo, b"not a png", {})).status_code == 415
+
+
+async def test_apply_mask_mattes_the_edge(monkeypatch: pytest.MonkeyPatch) -> None:
+    from img2print.adapters import matting
+
+    monkeypatch.setattr(matting, "refine", lambda image, m: np.full(m.shape, 0.5, np.float32))
+    photo = io.BytesIO()
+    Image.new("RGB", (40, 30)).save(photo, "PNG")
+    r = await post_edit(photo.getvalue(), gray((40, 30), (5, 5, 35, 25)), {"matte_edge": True})
+    assert r.status_code == 200, r.text
+    cut = np.asarray(Image.open(io.BytesIO(base64.b64decode(r.json()["cutout_png"]))))
+    assert (cut[..., 3] == 128).any()
 
 
 async def test_segment_passes_hard_edge() -> None:
@@ -295,3 +309,62 @@ async def test_openapi_documents_ndjson_events() -> None:
     assert {"ProgressEvent", "ErrorEvent", "PartsData", "SegmentOptions"} <= set(
         spec["components"]["schemas"]
     )
+
+
+def cutout_png(alpha: int = 255) -> bytes:
+    a = np.zeros((32, 32, 4), np.uint8)
+    a[8:24, 8:24] = (150, 90, 40, alpha)
+    a[8:24, 16:24, :3] = (230, 230, 225)
+    buf = io.BytesIO()
+    Image.fromarray(a, "RGBA").save(buf, "PNG")
+    return buf.getvalue()
+
+
+async def test_preprocess_classical_returns_json() -> None:
+    r = await post("/api/preprocess", cutout_png(), {"mode": "shading_classical"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    out = np.asarray(Image.open(io.BytesIO(base64.b64decode(body["rgba_png"]))))
+    assert out.shape == (32, 32, 4) and body["clusters_png"] and body["shading_png"]
+    assert body["meta"]["options_hash"] and body["run_dir"] is None
+
+
+@pytest.mark.parametrize("image", [cutout_png(alpha=0), png("RGB", "JPEG")])
+async def test_preprocess_needs_alpha(image: bytes) -> None:
+    r = await post("/api/preprocess", image, {"mode": "shading_classical"})
+    assert r.status_code == 422 and "alpha" in r.text
+
+
+async def test_preprocess_model_mode_streams(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(routes.intrinsic, "available", lambda: True)
+    monkeypatch.setattr(routes.intrinsic, "shading", lambda img: np.ones((32, 32), np.float32))
+    ev = events(await post("/api/preprocess", cutout_png(), {"mode": "shading_model"}))
+    assert {e["type"] for e in ev[:-1]} == {"progress"} and ev[-1]["type"] == "result"
+    assert ev[-1]["stage"] == "preprocess" and ev[-1]["data"]["rgba_png"]
+
+
+async def test_preprocess_model_mode_needs_the_weights(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(routes.intrinsic, "available", lambda: False)
+    r = await post("/api/preprocess", cutout_png(), {"mode": "shading_model"})
+    assert r.status_code == 422
+
+
+async def test_preprocess_saves_cutout_and_preprocessed_and_generate_records_input(
+    tmp_path: Path,
+) -> None:
+    opts = {"save_outputs": True, "run_id": "pre-1"}
+    pre = (await post("/api/preprocess", cutout_png(), opts | {"mode": "shading_classical"})).json()
+    gen_opts = opts | {"input_variant": "shading_classical", "preprocess_hash": "abc"}
+    gen = events(await post("/api/generate", base64.b64decode(pre["rgba_png"]), gen_opts))
+    run = tmp_path / "out" / "pre-1"
+    names = {p.name for p in run.iterdir()}
+    assert {
+        "preprocess_input.png",
+        "preprocess_preprocessed.png",
+        "preprocess_shading.png",
+    } <= names
+    assert (run / "preprocess_input.png").read_bytes() == cutout_png()
+    meta = gen[-1]["data"]["meta"]
+    assert meta["input_variant"] == "shading_classical" and meta["preprocess_hash"] == "abc"
+    saved = json.loads((run / "generate_options.json").read_text())
+    assert saved["input_variant"] == "shading_classical"

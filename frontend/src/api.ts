@@ -19,6 +19,13 @@ export interface SegmentEditResponse {
   meta: Record<string, number>
   run_dir: string | null
 }
+export interface PreprocessData {
+  rgba_png: string
+  clusters_png: string | null
+  shading_png: string | null
+  meta: Record<string, unknown>
+  run_dir: string | null
+}
 export interface GenerateData { glb: string; meta: Record<string, unknown>; run_dir: string | null }
 export interface Report {
   watertight: boolean
@@ -72,7 +79,12 @@ export class ApiError extends Error {
 export interface Saving { save_outputs: boolean; run_id: string }
 
 async function post(
-  path: string, field: 'image' | 'glb', file: Blob, options: object, extra: Record<string, Blob> = {},
+  path: string,
+  field: 'image' | 'glb',
+  file: Blob,
+  options: object,
+  extra: Record<string, Blob> = {},
+  signal?: AbortSignal,
 ) {
   const body = new FormData()
   body.append(field, file, field === 'glb' ? 'input.glb' : 'input.png')
@@ -80,8 +92,9 @@ async function post(
   body.append('options', JSON.stringify(options))
   let r: Response
   try {
-    r = await fetch(path, { method: 'POST', body })
-  } catch {
+    r = await fetch(path, { method: 'POST', body, signal })
+  } catch (e) {
+    if (signal?.aborted) throw e
     throw new ApiError('cannot reach the API server', 'offline')
   }
   if (!r.ok) throw await httpError(r)
@@ -113,8 +126,9 @@ async function stream<T>(
   file: Blob,
   options: object,
   onProgress: (p: Progress) => void,
+  signal?: AbortSignal,
 ): Promise<T> {
-  const r = await post(path, field, file, options)
+  const r = await post(path, field, file, options, {}, signal)
   if (!r.body) throw new ApiError('empty response')
   for await (const ev of parseNdjson<Event<T>>(r.body)) {
     if (ev.type === 'progress') onProgress(ev)
@@ -132,7 +146,13 @@ export async function b64Blob(b64: string, type: string): Promise<Blob> {
 export const api = {
   segment: (image: Blob, o: object) => json<SegmentResponse>('/api/segment', 'image', image, o),
   segmentEdit: (image: Blob, mask: Blob, o: object) =>
-    json<SegmentEditResponse>('/api/segment/edit', 'image', image, o, { mask }),
+    json<SegmentEditResponse>('/api/segment/apply-mask', 'image', image, o, { mask }),
+  /** classical mode answers JSON; model mode streams NDJSON like the other GPU stages */
+  async preprocess(cutout: Blob, o: { mode: string }, p: (p: Progress) => void, signal?: AbortSignal) {
+    if (o.mode === 'shading_model') return stream<PreprocessData>('/api/preprocess', 'image', cutout, o, p, signal)
+    const r = await post('/api/preprocess', 'image', cutout, o, {}, signal)
+    return (await r.json()) as PreprocessData
+  },
   generate: (cutout: Blob, o: object, p: (p: Progress) => void) =>
     stream<GenerateData>('/api/generate', 'image', cutout, o, p),
   postprocess: (glb: Blob, o: object) =>
@@ -163,6 +183,6 @@ export const api = {
 export interface ModelsStatus {
   budget_gb: number
   loaded_est_gb: number
-  models: { name: string; loaded: boolean }[]
+  models: { name: string; loaded: boolean; available: boolean }[]
   vram: { available: boolean; allocated_gb?: number; total_gb?: number; free_gb?: number }
 }
