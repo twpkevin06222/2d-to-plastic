@@ -18,6 +18,7 @@ from pydantic import BaseModel, ValidationError
 from img2print.api import schemas as s
 from img2print.config import get_settings
 from img2print.core.gpu import gpu_job
+from img2print.core.logs import timed
 from img2print.core.outputs import OutputSaver
 from img2print.core.progress import Report, error_event, ndjson_response
 from img2print.stages import postprocess as pp
@@ -31,7 +32,7 @@ router = APIRouter(prefix="/api")
 
 IMAGE_FORMATS = {"PNG": "png", "JPEG": "jpg", "WEBP": "webp"}
 MEDIA_TYPES = {"3mf": "model/3mf", "stl": "model/stl"}
-STATUS = {"invalid_input": 422, "gpu_oom": 503, "internal_error": 500}
+STATUS = {"invalid_input": 422, "gpu_oom": 507, "internal_error": 500}  # 507: CLAUDECODE.md
 
 ImageFile = Annotated[UploadFile, File(description="PNG, JPEG or WebP")]
 GlbFile = Annotated[UploadFile, File(description="binary glTF (.glb)")]
@@ -97,7 +98,8 @@ async def run[T](stage: str, fn: Callable[[], T], *, gpu: bool = False) -> T:
         if gpu:
             async with gpu_job(stage):  # queues while another GPU job runs
                 return await anyio.to_thread.run_sync(fn)
-        return await anyio.to_thread.run_sync(fn)
+        with timed(stage):
+            return await anyio.to_thread.run_sync(fn)
     except Exception as exc:
         event = error_event(stage, exc)
         if event["code"] == "internal_error":

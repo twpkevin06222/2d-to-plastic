@@ -19,6 +19,7 @@ import torch
 from fastapi.responses import StreamingResponse
 
 from img2print.core.gpu import busy, gpu_job, vram_info
+from img2print.core.logs import timed
 
 log = logging.getLogger(__name__)
 
@@ -55,7 +56,8 @@ async def stream_events(stage: str, fn: Stage, *, gpu: bool = False) -> AsyncIte
                     async with gpu_job(stage):
                         result = await anyio.to_thread.run_sync(fn, report)
                 else:
-                    result = await anyio.to_thread.run_sync(fn, report)
+                    with timed(stage):
+                        result = await anyio.to_thread.run_sync(fn, report)
                 event = {"type": "result", "stage": stage, "data": result}
             except Exception as exc:
                 log.exception("stage %s failed", stage)

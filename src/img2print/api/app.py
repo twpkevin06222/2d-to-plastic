@@ -1,23 +1,56 @@
 """FastAPI application entry point."""
 
+import importlib
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
+import anyio.to_thread
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from img2print.api.routes import router
 from img2print.api.schemas import OPENAPI_DEFS
 from img2print.config import get_settings
 from img2print.core import gpu
+from img2print.core.logs import RequestLog, setup_logging
 from img2print.core.models import model_manager
 
-logging.basicConfig(level=get_settings().log_level.upper())
+setup_logging()
+log = logging.getLogger(__name__)
 
-app = FastAPI(title="img2print")
+FRONTEND = Path(__file__).resolve().parents[3] / "frontend/dist"  # `npm run build` output
+# IMG2PRINT_PRELOAD stage -> the adapters whose models it uses (importing one registers it)
+PRELOAD = {
+    "segment": ["img2print.adapters.sam3", "img2print.adapters.matting"],
+    "generate": ["img2print.adapters.direct3d_s2"],
+    "parts": ["img2print.adapters.p3sam"],
+}
+
+
+def preload_names(spec: str) -> list[str]:
+    """Model names for a comma-separated list of stages; an unknown stage is an error."""
+    stages = [x.strip() for x in spec.split(",") if x.strip()]
+    if unknown := sorted(set(stages) - set(PRELOAD)):
+        raise ValueError(f"IMG2PRINT_PRELOAD: unknown stage(s) {unknown}; use {sorted(PRELOAD)}")
+    return [importlib.import_module(m).NAME for st in stages for m in PRELOAD[st]]
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    names = preload_names(get_settings().preload)
+    if names:
+        loaded = await anyio.to_thread.run_sync(model_manager.preload, names)
+        log.info("preloaded", extra={"models": loaded, "skipped": sorted(set(names) - set(loaded))})
+    yield
+
+
+app = FastAPI(title="img2print", lifespan=lifespan)
 app.include_router(router)
 app.add_middleware(
     CORSMiddleware,
@@ -47,6 +80,7 @@ def openapi() -> dict[str, Any]:
 
 
 app.openapi = openapi  # type: ignore[method-assign]
+app.add_middleware(RequestLog)  # added last: outermost, so its id covers the whole request
 
 
 class UnloadRequest(BaseModel):
@@ -73,3 +107,8 @@ def models_unload(req: UnloadRequest | None = None) -> dict[str, Any]:
         except KeyError as e:
             raise HTTPException(404, str(e.args[0])) from None
     return models_status()
+
+
+# Last: a mount at "/" would shadow every route declared after it.
+if (FRONTEND / "index.html").exists():
+    app.mount("/", StaticFiles(directory=FRONTEND, html=True), name="frontend")

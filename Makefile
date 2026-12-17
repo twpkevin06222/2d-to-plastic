@@ -1,4 +1,4 @@
-.PHONY: install dev test test-gpu lint fmt
+.PHONY: install dev test test-gpu lint fmt models
 
 install:
 	uv sync
@@ -20,3 +20,6 @@ lint:
 fmt:
 	uv run ruff check --fix .
 	uv run ruff format .
+
+models:
+	uv run python scripts/download_models.py

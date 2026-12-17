@@ -1,0 +1,13 @@
+.git
+.claude
+.venv
+**/.venv
+**/node_modules
+frontend/dist
+outputs
+**/__pycache__
+**/*.pyc
+.mypy_cache
+.ruff_cache
+.pytest_cache
+CLAUDECODE.md

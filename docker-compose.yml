@@ -1,0 +1,28 @@
+# docker compose up --build  ->  http://localhost:8000
+# Weights: run scripts/download_models.py on the host first (README, Quick start).
+services:
+  img2print:
+    build: .
+    image: img2print:0.1.0
+    ports:
+      - "8000:8000"
+    # Run as the host user so files written to the bind mounts belong to you, not root.
+    user: "${UID:-1000}:${GID:-1000}"
+    environment:
+      IMG2PRINT_PRELOAD: ${IMG2PRINT_PRELOAD:-}
+      IMG2PRINT_SAVE_OUTPUTS: ${IMG2PRINT_SAVE_OUTPUTS:-0}
+      IMG2PRINT_VRAM_BUDGET_GB: ${IMG2PRINT_VRAM_BUDGET_GB:-28}
+      IMG2PRINT_LOG_LEVEL: ${IMG2PRINT_LOG_LEVEL:-INFO}
+    volumes:
+      # host weights cache -> IMG2PRINT_MODEL_DIR=/models in the container
+      - ${HOST_MODEL_DIR:-~/.cache/img2print/models}:/models
+      # host outputs folder -> IMG2PRINT_OUTPUT_DIR=/outputs (only written with save_outputs)
+      - ${HOST_OUTPUT_DIR:-./outputs}:/outputs
+    shm_size: 8gb  # torch DataLoader workers (PartField) share tensors through /dev/shm
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
