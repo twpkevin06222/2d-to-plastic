@@ -19,6 +19,10 @@ class Settings(BaseSettings):
     max_upload_mb: int = 25
     generate_max_faces: int = 1_000_000
     print_target_faces: int = 300_000
+    # Multi-view silhouette agreement (stages/consistency.py): IoU >= ok is "ok", >= check is
+    # "check", below is "bad".
+    consistency_ok: float = 0.85
+    consistency_check: float = 0.70
     log_level: str = "INFO"
     log_format: Literal["json", "text"] = "json"
     # Stages whose models load at startup, e.g. "segment,generate"; within the VRAM budget.
