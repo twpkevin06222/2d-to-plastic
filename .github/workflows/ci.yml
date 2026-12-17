@@ -17,6 +17,8 @@ jobs:
         with:
           version: "0.13.12"
           enable-cache: true
+      # pymeshlab drops every filter plugin (repair, decimation) whose libOpenGL.so.0 is missing
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libopengl0
       - run: uv sync --frozen --no-default-groups --group dev
       - run: uv run --no-sync ruff check .
       - run: uv run --no-sync ruff format --check .
