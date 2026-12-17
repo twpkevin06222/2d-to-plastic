@@ -44,6 +44,11 @@ class SegmentEditOptions(Options):
     hard_edge: bool = Field(
         False, description="fully opaque or transparent cutout: fewer flaky sheets on fur and hair"
     )
+    keep_largest: bool = Field(False, description="keep only the largest connected piece")
+    fill_small_holes: bool = Field(False, description="fill holes under 1 % of the mask area")
+    matte_edge: bool = Field(
+        False, description="refine a band around the edge with BiRefNet matting (GPU lock)"
+    )
 
 
 class GenerateOptions(Options):

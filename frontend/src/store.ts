@@ -20,6 +20,7 @@ const UNDO_STEPS = 10
  * grow / shrink, undo) so the canvas redraws; brush strokes redraw the canvas directly. */
 export interface MaskEdit extends Mask {
   undo: Uint8Array[]
+  redo: Uint8Array[]
   dirty: boolean // differs from the mask the current cutout was made from
   rev: number
 }
@@ -28,7 +29,8 @@ export type Box = [number, number, number, number]
 
 export interface SegResult {
   cutout: Asset
-  mask: Asset
+  mask: Asset // the mask the cutout was made from
+  modelMask: Asset // SAM 3's, before hand edits
   candidates: { asset: Asset; score: number }[]
   chosen: number
 }
@@ -59,6 +61,9 @@ const initial = {
   maskEdit: null as MaskEdit | null,
   maskTool: 'view' as MaskTool,
   brushPx: 40, // on screen
+  maskOpacity: 0.5,
+  /** /api/segment/apply-mask options, besides the prompt's hard edge */
+  maskOpts: { keep_largest: false, fill_small_holes: false, matte_edge: false },
   growPx: 10, // photo pixels
   genOpts: { resolution: 512 as 512 | 1024, steps: 50, guidance: 7, seed: randomSeed() },
   raw: null as Asset | null,
@@ -111,6 +116,8 @@ export interface State extends Data {
   snapshot: () => void
   edited: () => void
   undoMask: () => void
+  redoMask: () => void
+  resetMask: () => Promise<void>
   growMask: (px: number) => void
   applyMaskEdits: () => Promise<void>
   runGenerate: (newSeed?: boolean) => Promise<void>
@@ -154,7 +161,7 @@ export const useStore = create<State>()((set, get) => {
     setImage: (file) => {
       const s = get()
       drop(s.image, s.raw, s.print, s.parts)
-      if (s.seg) drop(s.seg.cutout, s.seg.mask, ...s.seg.candidates.map((c) => c.asset))
+      if (s.seg) drop(s.seg.cutout, s.seg.mask, s.seg.modelMask, ...s.seg.candidates.map((c) => c.asset))
       set({
         ...initial,
         palette: s.palette,
@@ -162,6 +169,8 @@ export const useStore = create<State>()((set, get) => {
         genOpts: { ...s.genOpts, seed: randomSeed() },
         prepOpts: s.prepOpts,
         brushPx: s.brushPx,
+        maskOpacity: s.maskOpacity,
+        maskOpts: s.maskOpts,
         growPx: s.growPx,
         fmt: s.fmt,
         toasts: s.toasts,
@@ -172,7 +181,7 @@ export const useStore = create<State>()((set, get) => {
 
     setSeg: (seg) => {
       const old = get().seg
-      if (old) drop(old.cutout, old.mask, ...old.candidates.map((c) => c.asset))
+      if (old) drop(old.cutout, old.mask, old.modelMask, ...old.candidates.map((c) => c.asset))
       set((s) => ({ seg, stale: complete(s.stale, 1) }))
     },
     setRaw: (glb, meta) => {
@@ -227,9 +236,11 @@ export const useStore = create<State>()((set, get) => {
       await task(1, async () => {
         const r = await api.segment(s.image!.blob, opts)
         const png = (b: string) => b64Blob(b, 'image/png')
+        const mask = asset(await png(r.mask_png))
         get().setSeg({
           cutout: asset(await png(r.cutout_png)),
-          mask: asset(await png(r.mask_png)),
+          mask,
+          modelMask: mask,
           candidates: await Promise.all(
             r.candidates.map(async (c) => ({ asset: asset(await png(c.preview_png)), score: c.score })),
           ),
@@ -248,13 +259,19 @@ export const useStore = create<State>()((set, get) => {
       // The mask just applied comes back unchanged: keep the undo history.
       const same = cur && cur.w === m.w && cur.h === m.h && cur.data.every((v, i) => v === m.data[i])
       set((s) => ({
-        maskEdit: { ...m, undo: same ? cur.undo : [], dirty: false, rev: (s.maskEdit?.rev ?? 0) + 1 },
+        maskEdit: {
+          ...m,
+          undo: same ? cur.undo : [],
+          redo: same ? cur.redo : [],
+          dirty: false,
+          rev: (s.maskEdit?.rev ?? 0) + 1,
+        },
       }))
     },
     /** Call before changing maskEdit.data. */
     snapshot: () => {
       const m = get().maskEdit
-      if (m) set({ maskEdit: { ...m, undo: [...m.undo, m.data.slice()].slice(-UNDO_STEPS) } })
+      if (m) set({ maskEdit: { ...m, undo: [...m.undo, m.data.slice()].slice(-UNDO_STEPS), redo: [] } })
     },
     edited: () => {
       const m = get().maskEdit
@@ -264,7 +281,24 @@ export const useStore = create<State>()((set, get) => {
       const m = get().maskEdit
       const prev = m?.undo.at(-1)
       if (!m || !prev) return
-      set({ maskEdit: { ...m, data: prev, undo: m.undo.slice(0, -1), dirty: true, rev: m.rev + 1 } })
+      const redo = [...m.redo, m.data]
+      set({ maskEdit: { ...m, data: prev, undo: m.undo.slice(0, -1), redo, dirty: true, rev: m.rev + 1 } })
+    },
+    redoMask: () => {
+      const m = get().maskEdit
+      const next = m?.redo.at(-1)
+      if (!m || !next) return
+      const undo = [...m.undo, m.data].slice(-UNDO_STEPS)
+      set({ maskEdit: { ...m, data: next, undo, redo: m.redo.slice(0, -1), dirty: true, rev: m.rev + 1 } })
+    },
+    resetMask: async () => {
+      const seg = get().seg
+      if (!seg) return
+      const m = await decodeMask(seg.modelMask.blob)
+      const cur = get().maskEdit
+      if (!cur || cur.w !== m.w || cur.h !== m.h) return
+      get().snapshot()
+      set({ maskEdit: { ...get().maskEdit!, data: m.data, dirty: true, rev: cur.rev + 1 } })
     },
     growMask: (px) => {
       get().snapshot()
@@ -277,13 +311,13 @@ export const useStore = create<State>()((set, get) => {
       if (!s.image || !s.seg || !s.maskEdit) return
       const { image, maskEdit } = s
       await task(1, async () => {
-        const opts = { ...(s.prompt.hardEdge ? { hard_edge: true } : {}), ...saving() }
+        const opts = { ...s.maskOpts, hard_edge: s.prompt.hardEdge, ...saving() }
         const r = await api.segmentEdit(image.blob, await encodeMask(maskEdit), opts)
         const png = (b: string) => b64Blob(b, 'image/png')
         const cutout = asset(await png(r.cutout_png))
         const mask = asset(await png(r.mask_png))
         const old = get().seg!
-        drop(old.cutout, old.mask)
+        drop(old.cutout, old.mask === old.modelMask ? null : old.mask)
         set((st) => ({ seg: { ...old, cutout, mask }, stale: complete(st.stale, 1) }))
         ranIn(r.run_dir)
       })

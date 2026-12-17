@@ -123,8 +123,19 @@ export function SegmentPanel() {
 }
 
 function MaskEditor() {
-  const { maskEdit, maskTool, brushPx, growPx, busy, set } = useStore()
-  const { growMask, undoMask, loadMask, applyMaskEdits } = useStore()
+  const { maskEdit, maskTool, brushPx, growPx, maskOpacity, maskOpts, busy, set } = useStore()
+  const { growMask, undoMask, redoMask, resetMask, loadMask, applyMaskEdits } = useStore()
+  const opt = (key: keyof typeof maskOpts, label: string) => (
+    <label className="check">
+      <input
+        id={`mask-${key}`}
+        type="checkbox"
+        checked={maskOpts[key]}
+        onChange={(e) => set({ maskOpts: { ...maskOpts, [key]: e.target.checked } })}
+      />
+      {label}
+    </label>
+  )
   if (!maskEdit) return null
   return (
     <>
@@ -156,6 +167,18 @@ function MaskEditor() {
           />
         </label>
       )}
+      <label className="field" htmlFor="mask-opacity">
+        <span>Overlay opacity: {Math.round(maskOpacity * 100)} %</span>
+        <input
+          id="mask-opacity"
+          type="range"
+          min={0}
+          max={1}
+          step={0.05}
+          value={maskOpacity}
+          onChange={(e) => set({ maskOpacity: Number(e.target.value) })}
+        />
+      </label>
       <div className="row">
         <NumberField
           id="grow-px"
@@ -176,13 +199,22 @@ function MaskEditor() {
         <button id="undo-mask" disabled={!maskEdit.undo.length} onClick={undoMask} title="Ctrl+Z">
           Undo
         </button>
+        <button id="redo-mask" disabled={!maskEdit.redo.length} onClick={redoMask} title="Ctrl+Y">
+          Redo
+        </button>
         <button id="discard-mask" disabled={!maskEdit.dirty} onClick={() => loadMask()}>
           Discard edits
         </button>
-        <button id="apply-mask" className="primary" disabled={!maskEdit.dirty || !!busy} onClick={applyMaskEdits}>
-          Apply edits
+        <button id="reset-mask" onClick={resetMask}>
+          Reset to model mask
         </button>
       </div>
+      {opt('keep_largest', 'Keep the largest piece only')}
+      {opt('fill_small_holes', 'Fill small holes')}
+      {opt('matte_edge', 'Refine the edge with matting (GPU)')}
+      <button id="apply-mask" className="primary" disabled={!!busy} onClick={applyMaskEdits}>
+        Apply mask
+      </button>
       {maskEdit.dirty && <p className="note">The cutout below does not include these edits until you apply them.</p>}
     </>
   )

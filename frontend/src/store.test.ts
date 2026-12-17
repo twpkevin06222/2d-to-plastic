@@ -6,7 +6,8 @@ import { partColors, useStore } from './store'
 const blob = (s = 'x') => new Blob([s])
 const seg = () => {
   const a = (s: string) => ({ blob: blob(s), url: URL.createObjectURL(blob(s)) })
-  return { cutout: a('c'), mask: a('m'), candidates: [{ asset: a('p'), score: 0.9 }], chosen: 0 }
+  const mask = a('m')
+  return { cutout: a('c'), mask, modelMask: mask, candidates: [{ asset: a('p'), score: 0.9 }], chosen: 0 }
 }
 const report = {} as Report
 
@@ -67,5 +68,22 @@ describe('store invalidation', () => {
     st().assign([2], 5)
     st().setParts(blob(), [part(0, '#111111'), part(1, '#333333')], {}) // part 1 merged away
     expect(partColors(st())[1]).toBe(st().palette[5])
+  })
+})
+
+describe('mask undo / redo', () => {
+  it('redo replays an undone edit, and a new edit clears redo', () => {
+    const st = useStore.getState
+    const data = new Uint8Array([0, 0, 0, 0])
+    st().set({ maskEdit: { data, w: 2, h: 2, undo: [], redo: [], dirty: false, rev: 0 } })
+    st().snapshot()
+    st().maskEdit!.data[0] = 1 // a brush stroke
+    st().undoMask()
+    expect([...st().maskEdit!.data]).toEqual([0, 0, 0, 0])
+    st().redoMask()
+    expect([...st().maskEdit!.data]).toEqual([1, 0, 0, 0])
+    st().undoMask()
+    st().snapshot()
+    expect(st().maskEdit!.redo).toEqual([])
   })
 })

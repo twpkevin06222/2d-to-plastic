@@ -113,10 +113,17 @@ def segment(
 
 
 def cutout_from_mask(
-    image: Image.Image, mask: Image.Image, hard_edge: bool = False
+    image: Image.Image,
+    mask: Image.Image,
+    hard_edge: bool = False,
+    keep_largest: bool = False,
+    fill_small_holes: bool = False,
+    matte_edge: bool = False,
 ) -> CutoutResult:
-    """Cutout from a mask edited by hand (white = object). The mask is final: no SAM 3, and no
-    matting, which would pull the edge back to where it thinks the object is."""
+    """Cutout from a mask edited by hand (white = object), through the same post-mask steps as
+    segment(), each optional. By default the mask is final: matting would pull a hand-drawn
+    edge back to where it thinks the object is. matte_edge mattes only a band around the edge
+    (band_alpha) and needs the GPU (BiRefNet): the caller holds the GPU lock."""
     image = ImageOps.exif_transpose(image).convert("RGB")
     if mask.size != image.size:
         raise ValueError(
@@ -125,7 +132,13 @@ def cutout_from_mask(
     m = np.asarray(mask.convert("L")) >= 128
     if not m.any():
         raise ValueError("the mask is empty")
-    rgba, box, scale = frame(image, m.astype(np.float32))
+    if keep_largest:
+        m = largest_component(m)
+    matte = matting.refine(image, m) if matte_edge else None
+    if fill_small_holes:
+        m = fill_holes(m, matte)
+    alpha = band_alpha(m, matte) if matte is not None else m.astype(np.float32)
+    rgba, box, scale = frame(image, alpha)
     if hard_edge:
         rgba = harden(rgba)
     return CutoutResult(
@@ -163,15 +176,19 @@ def clean_mask(mask: NDArray[np.bool_], matte: NDArray[np.float32]) -> NDArray[n
     SAM 3 often leaves a hole where the matte is sure (a mug's coffee surface); real holes
     (a mug handle) have a matte near 0.
     """
-    m = largest_component(mask)
+    return fill_holes(largest_component(mask), matte)
+
+
+def fill_holes(m: NDArray[np.bool_], matte: NDArray[np.float32] | None = None) -> NDArray[np.bool_]:
+    """Fill holes smaller than HOLE_FRAC of the mask, and those the matte calls object."""
     holes, n = ndimage.label(ndimage.binary_fill_holes(m) & ~m)
-    if n:
-        idx = np.arange(1, n + 1)
-        size = ndimage.sum_labels(np.ones_like(holes), holes, idx)
-        opaque = ndimage.mean(matte, holes, idx)
-        fill = idx[(size < HOLE_FRAC * m.sum()) | (opaque > 0.5)]
-        m = m | np.isin(holes, fill)
-    return m
+    if not n:
+        return m
+    idx = np.arange(1, n + 1)
+    fill = ndimage.sum_labels(np.ones_like(holes), holes, idx) < HOLE_FRAC * m.sum()
+    if matte is not None:
+        fill |= ndimage.mean(matte, holes, idx) > 0.5
+    return m | np.isin(holes, idx[fill])
 
 
 def band_alpha(mask: NDArray[np.bool_], matte: NDArray[np.float32]) -> NDArray[np.float32]:
@@ -215,10 +232,7 @@ def harden(rgba: Image.Image) -> Image.Image:
     m = largest_component(ndimage.binary_opening(solid, np.ones((3, 3), bool)))
     if not m.any():  # thinner than 3 px everywhere: keep the plain threshold
         m = largest_component(solid)
-    holes, n = ndimage.label(ndimage.binary_fill_holes(m) & ~m)
-    if n:
-        size = ndimage.sum_labels(np.ones_like(holes), holes, np.arange(1, n + 1))
-        m |= np.isin(holes, np.flatnonzero(size < HOLE_FRAC * m.sum()) + 1)
+    m = fill_holes(m)
     a[..., 3] = np.where(m, 255, 0)
     a[~m, :3] = 255  # white under transparent, as frame() leaves it
     return Image.fromarray(a, "RGBA")

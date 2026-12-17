@@ -95,7 +95,9 @@ async def post(
 async def post_edit(image: bytes, mask: bytes, options: dict[str, Any]) -> httpx.Response:
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
         files = {"image": ("in", image), "mask": ("mask.png", mask)}
-        return await c.post("/api/segment/edit", files=files, data={"options": json.dumps(options)})
+        return await c.post(
+            "/api/segment/apply-mask", files=files, data={"options": json.dumps(options)}
+        )
 
 
 def gray(size: tuple[int, int], box: tuple[int, int, int, int]) -> bytes:
@@ -139,6 +141,18 @@ async def test_segment_edit_rejects_a_mask_of_the_wrong_size_or_type() -> None:
     r = await post_edit(photo, gray((4, 4), (0, 0, 0, 0)), {})
     assert r.status_code == 422 and "empty" in r.json()["detail"]["message"]
     assert (await post_edit(photo, b"not a png", {})).status_code == 415
+
+
+async def test_apply_mask_mattes_the_edge(monkeypatch: pytest.MonkeyPatch) -> None:
+    from img2print.adapters import matting
+
+    monkeypatch.setattr(matting, "refine", lambda image, m: np.full(m.shape, 0.5, np.float32))
+    photo = io.BytesIO()
+    Image.new("RGB", (40, 30)).save(photo, "PNG")
+    r = await post_edit(photo.getvalue(), gray((40, 30), (5, 5, 35, 25)), {"matte_edge": True})
+    assert r.status_code == 200, r.text
+    cut = np.asarray(Image.open(io.BytesIO(base64.b64decode(r.json()["cutout_png"]))))
+    assert (cut[..., 3] == 128).any()
 
 
 async def test_segment_passes_hard_edge() -> None:

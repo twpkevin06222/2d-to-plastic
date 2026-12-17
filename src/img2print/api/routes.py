@@ -152,22 +152,25 @@ async def segment_endpoint(
     return await run("segment", fn, gpu=True)
 
 
-@router.post("/segment/edit", response_model=s.SegmentEditResponse)
-async def segment_edit_endpoint(
+@router.post("/segment/apply-mask", response_model=s.SegmentEditResponse)
+async def apply_mask_endpoint(
     image: ImageFile,
     mask: Annotated[UploadFile, File(description="PNG, photo size: white = object, black = not")],
     options: Annotated[str, Form(description=s.options_doc(s.SegmentEditOptions))] = "{}",
 ) -> dict[str, Any]:
-    """Cutout from a hand-edited mask (brush, eraser, grow / shrink). No model, no GPU lock."""
+    """Cutout from a hand-edited mask (brush, eraser, grow / shrink). CPU only, unless
+    matte_edge: then BiRefNet mattes the edge band under the GPU lock."""
     opts = parse(s.SegmentEditOptions, options)
     data, img, ext = await read_image(image)
     _, mask_img, _ = await read_image(mask)
 
     def fn() -> dict[str, Any]:
-        r = cutout_from_mask(img, mask_img, opts.hard_edge)
+        r = cutout_from_mask(
+            img, mask_img, opts.hard_edge, opts.keep_largest, opts.fill_small_holes, opts.matte_edge
+        )
         meta = {"bbox": r.bbox, "scale": r.scale, **r.meta}
         files = {f"input.{ext}": data, "cutout.png": r.rgba_png, "mask.png": r.mask_png}
-        run_dir = save("segment_edit", opts, {**files, "meta.json": meta})
+        run_dir = save("apply_mask", opts, {**files, "meta.json": meta})
         return s.SegmentEditResponse(
             cutout_png=b64(r.rgba_png),
             mask_png=b64(r.mask_png),
@@ -177,7 +180,7 @@ async def segment_edit_endpoint(
             run_dir=run_dir,
         ).model_dump()
 
-    return await run("segment_edit", fn)
+    return await run("apply_mask", fn, gpu=opts.matte_edge)
 
 
 @router.post(

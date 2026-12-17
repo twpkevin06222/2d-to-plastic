@@ -132,7 +132,7 @@ export async function b64Blob(b64: string, type: string): Promise<Blob> {
 export const api = {
   segment: (image: Blob, o: object) => json<SegmentResponse>('/api/segment', 'image', image, o),
   segmentEdit: (image: Blob, mask: Blob, o: object) =>
-    json<SegmentEditResponse>('/api/segment/edit', 'image', image, o, { mask }),
+    json<SegmentEditResponse>('/api/segment/apply-mask', 'image', image, o, { mask }),
   generate: (cutout: Blob, o: object, p: (p: Progress) => void) =>
     stream<GenerateData>('/api/generate', 'image', cutout, o, p),
   postprocess: (glb: Blob, o: object) =>
