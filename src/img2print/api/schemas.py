@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from img2print.core.outputs import RUN_ID_PATTERN
 from img2print.core.progress import NDJSON
+from img2print.stages import preprocess as pre
 
 # Schemas referenced from hand-written OpenAPI content (the NDJSON events and the `options`
 # form fields); app.py merges them into the document's components.
@@ -51,11 +52,21 @@ class SegmentEditOptions(Options):
     )
 
 
+class PreprocessOptions(Options, pre.PreprocessOptions):
+    pass
+
+
 class GenerateOptions(Options):
     resolution: Literal[512, 1024] = 512
     steps: int = Field(50, ge=1, le=200)
     guidance: float = Field(7.0, ge=0)
     seed: int | None = None
+    input_variant: Literal["cutout", "shading_classical", "shading_model"] = Field(
+        "cutout", description="what the image is, recorded in the meta to compare runs"
+    )
+    preprocess_hash: str | None = Field(
+        None, max_length=64, description="meta.options_hash of /api/preprocess, if used"
+    )
 
 
 class PostprocessOptions(Options):
@@ -122,6 +133,14 @@ class SegmentEditResponse(BaseModel):
     run_dir: str | None = None
 
 
+class PreprocessData(BaseModel):
+    rgba_png: str = Field(description="base64 RGBA PNG, same size and alpha as the cutout")
+    clusters_png: str | None = Field(None, description="debug: albedo cluster per pixel")
+    shading_png: str | None = Field(None, description="debug: shading map")
+    meta: dict[str, Any]
+    run_dir: str | None = None
+
+
 class GenerateData(BaseModel):
     glb: str = Field(description="base64 GLB: metres, +Y up, centred, height 1")
     meta: dict[str, Any]
@@ -160,6 +179,12 @@ class GenerateResultEvent(BaseModel):
     type: Literal["result"]
     stage: Literal["generate"]
     data: GenerateData
+
+
+class PreprocessResultEvent(BaseModel):
+    type: Literal["result"]
+    stage: Literal["preprocess"]
+    data: PreprocessData
 
 
 class PartsResultEvent(BaseModel):

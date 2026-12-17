@@ -15,6 +15,7 @@ from fastapi.responses import Response, StreamingResponse
 from PIL import Image
 from pydantic import BaseModel, ValidationError
 
+from img2print.adapters import intrinsic
 from img2print.api import schemas as s
 from img2print.config import get_settings
 from img2print.core.gpu import gpu_job
@@ -25,6 +26,7 @@ from img2print.stages import postprocess as pp
 from img2print.stages.export_3mf import export
 from img2print.stages.generate import generate
 from img2print.stages.parts import PartsResult, merge_parts, reassign, segment_parts
+from img2print.stages.preprocess import preprocess
 from img2print.stages.segment import SegmentPrompt, cutout_from_mask, segment
 
 log = logging.getLogger(__name__)
@@ -184,6 +186,44 @@ async def apply_mask_endpoint(
 
 
 @router.post(
+    "/preprocess",
+    response_model=s.PreprocessData,
+    responses=s.ndjson_responses(s.PreprocessResultEvent),
+)
+async def preprocess_endpoint(
+    image: Annotated[UploadFile, File(description="RGBA cutout PNG from /api/segment")],
+    options: Annotated[str, Form(description=s.options_doc(s.PreprocessOptions))] = "{}",
+) -> Any:
+    """Remove colour, keep shading. JSON (classical, CPU); mode shading_model is an NDJSON
+    stream and takes the GPU lock. The cutout stays the input for anything colour-related."""
+    opts = parse(s.PreprocessOptions, options)
+    data, img, ext = await read_image(image)
+    if "A" not in img.getbands() or img.getchannel("A").getextrema()[1] == 0:
+        raise HTTPException(422, "the cutout needs a non-empty alpha channel")
+    model = opts.mode == "shading_model"
+    if model and not intrinsic.available():
+        raise HTTPException(422, "the intrinsic model is not downloaded (docs/compat.md)")
+
+    def fn(report: Report) -> dict[str, Any]:
+        r = preprocess(img.convert("RGBA"), opts, report, intrinsic.shading if model else None)
+        files: dict[str, Any] = {f"input.{ext}": data, "preprocessed.png": r.rgba_png}
+        if r.clusters_png and r.shading_png:
+            files |= {"clusters.png": r.clusters_png, "shading.png": r.shading_png}
+        run_dir = save("preprocess", opts, {**files, "meta.json": r.meta})
+        return s.PreprocessData(
+            rgba_png=b64(r.rgba_png),
+            clusters_png=b64(r.clusters_png) if r.clusters_png else None,
+            shading_png=b64(r.shading_png) if r.shading_png else None,
+            meta=r.meta,
+            run_dir=run_dir,
+        ).model_dump()
+
+    if model:
+        return ndjson_response("preprocess", fn, gpu=True)
+    return await run("preprocess", lambda: fn(lambda pct, msg: None))
+
+
+@router.post(
     "/generate",
     response_class=StreamingResponse,
     responses=s.ndjson_responses(s.GenerateResultEvent),
@@ -198,9 +238,13 @@ async def generate_endpoint(
 
     def fn(report: Report) -> dict[str, Any]:
         r = generate(img, report, opts.resolution, opts.steps, opts.guidance, opts.seed)
-        files = {f"input.{ext}": data, "mesh.glb": r.glb, "meta.json": r.meta}
+        meta = r.meta | {
+            "input_variant": opts.input_variant,
+            "preprocess_hash": opts.preprocess_hash,
+        }
+        files = {f"input.{ext}": data, "mesh.glb": r.glb, "meta.json": meta}
         return s.GenerateData(
-            glb=b64(r.glb), meta=r.meta, run_dir=save("generate", opts, files)
+            glb=b64(r.glb), meta=meta, run_dir=save("generate", opts, files)
         ).model_dump()
 
     return ndjson_response("generate", fn, gpu=True)
