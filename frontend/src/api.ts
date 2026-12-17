@@ -26,7 +26,23 @@ export interface PreprocessData {
   meta: Record<string, unknown>
   run_dir: string | null
 }
-export interface GenerateData { glb: string; meta: Record<string, unknown>; run_dir: string | null }
+export interface ConsistencyView {
+  iou: number
+  verdict: 'ok' | 'check' | 'bad'
+  overlay_png: string
+  swapped_iou: number | null
+}
+export interface ConsistencyReport {
+  views: Partial<Record<'front' | 'left' | 'back' | 'right', ConsistencyView>>
+  verdict: 'ok' | 'check' | 'bad'
+  hint: string | null
+}
+export interface GenerateData {
+  glb: string
+  meta: Record<string, unknown>
+  consistency: ConsistencyReport | null
+  run_dir: string | null
+}
 export interface Report {
   watertight: boolean
   is_volume: boolean
@@ -80,7 +96,7 @@ export interface Saving { save_outputs: boolean; run_id: string }
 
 async function post(
   path: string,
-  field: 'image' | 'glb',
+  field: string, // the main file's form field: image, glb or view_front
   file: Blob,
   options: object,
   extra: Record<string, Blob> = {},
@@ -113,7 +129,7 @@ async function httpError(r: Response): Promise<ApiError> {
 }
 
 async function json<T>(
-  path: string, field: 'image' | 'glb', file: Blob, options: object, extra?: Record<string, Blob>,
+  path: string, field: string, file: Blob, options: object, extra?: Record<string, Blob>,
 ) {
   return (await (await post(path, field, file, options, extra)).json()) as T
 }
@@ -122,13 +138,14 @@ async function json<T>(
  * event thrown as ApiError. */
 async function stream<T>(
   path: string,
-  field: 'image' | 'glb',
+  field: string,
   file: Blob,
   options: object,
   onProgress: (p: Progress) => void,
   signal?: AbortSignal,
+  extra: Record<string, Blob> = {},
 ): Promise<T> {
-  const r = await post(path, field, file, options, {}, signal)
+  const r = await post(path, field, file, options, extra, signal)
   if (!r.body) throw new ApiError('empty response')
   for await (const ev of parseNdjson<Event<T>>(r.body)) {
     if (ev.type === 'progress') onProgress(ev)
@@ -153,8 +170,21 @@ export const api = {
     const r = await post('/api/preprocess', 'image', cutout, o, {}, signal)
     return (await r.json()) as PreprocessData
   },
-  generate: (cutout: Blob, o: object, p: (p: Progress) => void) =>
-    stream<GenerateData>('/api/generate', 'image', cutout, o, p),
+  /** views: front required, plus any of left, back, right */
+  generate: (views: Record<string, Blob>, o: object, p: (p: Progress) => void) => {
+    const { front, ...rest } = views
+    const extra = Object.fromEntries(Object.entries(rest).map(([v, b]) => [`view_${v}`, b]))
+    return stream<GenerateData>('/api/generate', 'view_front', front, o, p, undefined, extra)
+  },
+  checkViews: (views: Record<string, Blob>) => {
+    const { front, ...rest } = views
+    const extra = Object.fromEntries(Object.entries(rest).map(([v, b]) => [`view_${v}`, b]))
+    if (!front) {
+      const [[k, b], ...others] = Object.entries(extra)
+      return json<{ warnings: string[] }>('/api/views/check', k, b, {}, Object.fromEntries(others))
+    }
+    return json<{ warnings: string[] }>('/api/views/check', 'view_front', front, {}, extra)
+  },
   postprocess: (glb: Blob, o: object) =>
     json<PostprocessResponse>('/api/postprocess', 'glb', glb, o),
   parts: (glb: Blob, o: object, p: (p: Progress) => void) =>

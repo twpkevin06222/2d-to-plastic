@@ -4,6 +4,7 @@ uv run python scripts/run_stage.py segment --image x.jpg --text "mug" --out out/
 uv run python scripts/run_stage.py segment --image x.jpg --point 250,300,1 --point 9,9,0 --out o/
 uv run python scripts/run_stage.py segment --image x.jpg --out out/          # auto
 uv run python scripts/run_stage.py generate --image out/cutout.png --resolution 512 --out out/
+uv run python scripts/run_stage.py generate --image f.png --view left=l.png --out out/  # 2 views
 uv run python scripts/run_stage.py postprocess --glb out/mesh.glb --height-mm 80 --out out/
 uv run python scripts/run_stage.py parts --glb out/print.glb --out out/              # P3-SAM auto
 uv run python scripts/run_stage.py parts --glb out/parts.glb --point 0.01,0.03,0.02 --out o/
@@ -56,8 +57,16 @@ def run_segment(args: argparse.Namespace) -> None:
 
 
 def run_generate(args: argparse.Namespace) -> None:
+    views = {"front": Image.open(args.image)} | {k: Image.open(p) for k, p in args.view or []}
     r = generate(
-        Image.open(args.image), report, args.resolution, args.steps, args.guidance, args.seed
+        views,
+        report,
+        args.resolution,
+        args.steps,
+        args.guidance,
+        args.seed,
+        generator=args.generator,
+        octree_resolution=args.octree_resolution,
     )
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -139,7 +148,12 @@ def main() -> None:
     g.add_argument("--image", required=True, help="RGBA cutout from the segment stage")
     g.add_argument("--resolution", type=int, choices=(512, 1024), default=512)
     g.add_argument("--steps", type=int, default=50)
-    g.add_argument("--guidance", type=float, default=7.0)
+    g.add_argument("--guidance", type=float, help="default: the model's own")
+    g.add_argument(
+        "--view", action="append", type=lambda s: s.split("=", 1), help="left|back|right=cutout.png"
+    )
+    g.add_argument("--generator", choices=("auto", "direct3d_s2", "hunyuan3d_2mv"), default="auto")
+    g.add_argument("--octree-resolution", type=int, choices=(256, 380, 512), default=380)
     g.add_argument("--seed", type=int)
     g.add_argument("--out", required=True)
     g.set_defaults(fn=run_generate)

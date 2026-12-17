@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api, type ModelsStatus } from './api'
 import { STEPS, type Step } from './stale'
-import { useStore } from './store'
+import { useStore, VIEWS } from './store'
 import { SegmentPanel } from './steps/Segment'
 import { PreprocessPanel } from './steps/Preprocess'
 import { GeneratePanel } from './steps/Generate'
@@ -53,12 +53,14 @@ export default function App() {
 
 function Stepper() {
   const s = useStore()
-  const preDone = !!s.seg && (s.preOpts.mode === 'none' || !!s.pre) // "None" counts as done
+  const front = !!s.views.front.seg
+  const segd = VIEWS.filter((v) => s.views[v].seg)
+  const preDone = front && (s.preOpts.mode === 'none' || segd.every((v) => s.views[v].pre)) // "None" counts as done
   const output: Record<Step, boolean> = {
-    1: !!s.seg, 2: preDone, 3: !!s.raw, 4: !!s.print, 5: !!s.parts, 6: false,
+    1: front, 2: preDone, 3: !!s.raw, 4: !!s.print, 5: !!s.parts, 6: false,
   }
   const open: Record<Step, boolean> = {
-    1: true, 2: !!s.seg, 3: preDone, 4: !!s.raw, 5: !!s.print, 6: !!s.parts,
+    1: true, 2: front, 3: preDone, 4: !!s.raw, 5: !!s.print, 6: !!s.parts,
   }
   return (
     <nav className="stepper">

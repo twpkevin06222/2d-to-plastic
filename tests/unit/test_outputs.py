@@ -48,3 +48,11 @@ def test_for_request_flag_or_global_setting(
         assert any(tmp_path.iterdir()) == enabled
     finally:
         get_settings.cache_clear()
+
+
+def test_view_subfolders_but_no_escape(tmp_path: Path) -> None:
+    saver = OutputSaver(True, tmp_path, "r1")
+    assert saver.save_bytes("views/left/cutout.png", b"x") == tmp_path / "r1/views/left/cutout.png"
+    for bad in ("../x", "views/../../x", "/etc/x", ""):
+        with pytest.raises(ValueError):
+            saver.save_bytes(bad, b"x")

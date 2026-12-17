@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { api, ApiError, b64Blob, type PartInfo, type Report } from './api'
+import { api, ApiError, b64Blob, type ConsistencyReport, type PartInfo, type Report } from './api'
 import { assignFilaments, BAMBU_PLA_BASIC, filamentSlots, MAX_FILAMENTS } from './filaments'
 import { decodeMask, encodeMask, growShrink, type Mask } from './maskops'
 import { complete, FRESH, type Stale, type Step } from './stale'
@@ -56,6 +56,22 @@ export interface PreResult {
 }
 export const PRE_DEBOUNCE_MS = 300
 
+/** Multi-view: the same object in the same pose, photographed from up to four sides. */
+export type ViewName = 'front' | 'left' | 'back' | 'right'
+export const VIEWS: ViewName[] = ['front', 'left', 'back', 'right']
+export type Generator = 'auto' | 'direct3d_s2' | 'hunyuan3d_2mv'
+export const GENERATOR_LABEL: Record<Exclude<Generator, 'auto'>, string> = {
+  direct3d_s2: 'Direct3D-S2',
+  hunyuan3d_2mv: 'Hunyuan3D-2mv',
+}
+
+/** What generator "auto" picks for these views, and why (the backend's rule). */
+export function autoGenerator(views: ViewName[]): { pick: Exclude<Generator, 'auto'>; why: string } {
+  const pick = views.length > 1 ? 'hunyuan3d_2mv' : 'direct3d_s2'
+  const n = `${views.length} view${views.length === 1 ? '' : 's'}`
+  return { pick, why: `${n} → ${GENERATOR_LABEL[pick]}` }
+}
+
 export const randomSeed = () => Math.floor(Math.random() * 2 ** 31)
 
 const runId = () => {
@@ -65,9 +81,7 @@ const runId = () => {
   return `${stamp}_${Math.random().toString(16).slice(2, 6)}`
 }
 
-const initial = {
-  step: 1 as Step,
-  stale: FRESH as Stale,
+const emptyView = () => ({
   image: null as Asset | null,
   prompt: {
     mode: 'auto' as PromptMode,
@@ -78,6 +92,21 @@ const initial = {
   },
   seg: null as SegResult | null,
   maskEdit: null as MaskEdit | null,
+  pre: null as PreResult | null,
+})
+/** One view's inputs and results; the frontend keeps them, the server never does. */
+export type View = ReturnType<typeof emptyView>
+const VIEW_KEYS = Object.keys(emptyView()) as (keyof View)[]
+const emptyViews = () => Object.fromEntries(VIEWS.map((v) => [v, emptyView()])) as Record<ViewName, View>
+
+const initial = {
+  step: 1 as Step,
+  stale: FRESH as Stale,
+  views: emptyViews(),
+  active: 'front' as ViewName,
+  /** The active view's fields, mirrored from views[active] (kept in sync by the store's set):
+   * the segment and preprocess UI edit "the current view" through them. */
+  ...emptyView(),
   maskTool: 'view' as MaskTool,
   brushPx: 40, // on screen
   maskOpacity: 0.5,
@@ -93,11 +122,22 @@ const initial = {
     shading_gamma: 1,
     n_albedo_clusters: 'auto',
   } as PreOpts,
-  pre: null as PreResult | null,
-  useCutout: false, // A/B: generate from the cutout even when a preprocessed image exists
-  genOpts: { resolution: 512 as 512 | 1024, steps: 50, guidance: 7, seed: randomSeed() },
+  useCutout: false, // A/B: generate from the cutouts even when preprocessed images exist
+  generator: 'auto' as Generator,
+  /** views to send to Generate (front is always sent) */
+  include: { front: true, left: true, back: true, right: true } as Record<ViewName, boolean>,
+  genOpts: {
+    resolution: 512 as 512 | 1024,
+    octree_resolution: 380 as 256 | 380 | 512,
+    steps: 50,
+    guidance: null as number | null, // null: the model's default
+    seed: randomSeed(),
+  },
+  /** backend warnings about masks that disagree between views (/api/views/check) */
+  viewWarnings: [] as string[],
   raw: null as Asset | null,
   rawMeta: null as Record<string, unknown> | null,
+  consistency: null as ConsistencyReport | null,
   prepOpts: {
     target_height_mm: 80,
     base_cut_mm: 0,
@@ -130,18 +170,33 @@ const initial = {
 
 type Data = typeof initial
 
+export type GenInput = { asset: Asset; variant: 'cutout' | PreMode; hash: string | null }
+
 export interface State extends Data {
   set: (patch: Partial<Data>) => void
-  setImage: (file: Blob) => void
-  setSeg: (seg: SegResult) => void
-  setPre: (pre: PreResult | null) => void
+  /** Patch one view; also the mirrored top-level fields when it is the active one. */
+  setView: (view: ViewName, patch: Partial<View>) => void
+  switchView: (view: ViewName) => void
+  /** Swap the left and right views (all their state) when they were labelled the wrong way. */
+  swapSides: () => void
+  copyPromptToAll: () => void
+  setImage: (file: Blob, view?: ViewName) => void
+  setSeg: (seg: SegResult, view?: ViewName) => void
+  setPre: (pre: PreResult | null, view?: ViewName) => void
   setPreOpts: (patch: Partial<PreOpts>) => void
   setUseCutout: (on: boolean) => void
-  /** what Generate will send: the preprocessed image, or the cutout */
-  genInput: () => { asset: Asset; variant: 'cutout' | PreMode; hash: string | null } | null
+  /** what Generate will send for a view: its preprocessed image, or its cutout */
+  genInput: (view?: ViewName) => GenInput | null
+  /** every segmented, included view's input; front first */
+  genInputs: () => Partial<Record<ViewName, GenInput>>
+  /** segmented views whose preprocessing differs from the others' (or is missing) */
+  preMismatch: () => ViewName[]
+  /** The original photos, for colour stages (never the preprocessed images). */
+  colourSources: () => Partial<Record<ViewName, Asset>>
+  refreshViewWarnings: () => Promise<void>
   runPreprocess: () => Promise<void>
   schedulePreprocess: () => void
-  setRaw: (glb: Blob, meta: Record<string, unknown>) => void
+  setRaw: (glb: Blob, meta: Record<string, unknown>, consistency?: ConsistencyReport | null) => void
   setPrint: (glb: Blob, report: Report) => void
   setParts: (glb: Blob, parts: PartInfo[], meta: Record<string, unknown>) => void
   setPalette: (palette: string[]) => void
@@ -164,6 +219,9 @@ export interface State extends Data {
   runExport: () => Promise<{ blob: Blob; filename: string } | null>
 }
 
+/** The `view` option that files a request's saved outputs under views/<view>/. */
+const viewOpt = (v: ViewName) => ({ view: v })
+
 let toastId = 0
 let preCtrl: AbortController | null = null
 let preTimer: ReturnType<typeof setTimeout> | undefined
@@ -176,7 +234,26 @@ const dropPre = (p: PreResult | null) => {
   if (p) drop(p.image, p.clusters, p.shading)
 }
 
-export const useStore = create<State>()((set, get) => {
+export const useStore = create<State>()((rawSet, get) => {
+  /** set, keeping views[active] in step with the mirrored top-level view fields. */
+  const set = (patch: Partial<State> | ((s: State) => Partial<State>)) =>
+    rawSet((s) => {
+      const p = typeof patch === 'function' ? patch(s) : patch
+      const keys = VIEW_KEYS.filter((k) => k in p)
+      if (!keys.length || 'views' in p) return p
+      const mirrored = Object.fromEntries(keys.map((k) => [k, p[k]]))
+      return { ...p, views: { ...s.views, [s.active]: { ...s.views[s.active], ...mirrored } } }
+    })
+  const setView = (view: ViewName, patch: Partial<View>) =>
+    rawSet((s) => ({
+      views: { ...s.views, [view]: { ...s.views[view], ...patch } },
+      ...(view === s.active ? patch : {}),
+    }))
+  const dropView = (v: View) => {
+    drop(v.image)
+    dropPre(v.pre)
+    if (v.seg) drop(v.seg.cutout, v.seg.mask, v.seg.modelMask, ...v.seg.candidates.map((c) => c.asset))
+  }
   /** Run a server step: one at a time in this client; errors become toasts. */
   const task = async <T>(step: Step, fn: () => Promise<T>): Promise<T | null> => {
     if (get().busy) return null
@@ -204,13 +281,35 @@ export const useStore = create<State>()((set, get) => {
   return {
     ...initial,
     set: (patch) => set(patch),
+    setView,
+    switchView: (view) => rawSet((s) => ({ active: view, ...s.views[view], maskTool: 'view' })),
+    swapSides: () =>
+      rawSet((s) => {
+        const views = { ...s.views, left: s.views.right, right: s.views.left }
+        return { views, ...views[s.active], stale: complete(s.stale, 2) }
+      }),
+    copyPromptToAll: () =>
+      rawSet((s) => {
+        const views = { ...s.views }
+        for (const v of VIEWS) views[v] = { ...views[v], prompt: { ...views[v].prompt, mode: 'text', text: s.prompt.text } }
+        return { views, prompt: views[s.active].prompt }
+      }),
 
-    setImage: (file) => {
+    setImage: (file, view) => {
       const s = get()
-      drop(s.image, s.raw, s.print, s.parts)
-      dropPre(s.pre)
-      if (s.seg) drop(s.seg.cutout, s.seg.mask, s.seg.modelMask, ...s.seg.candidates.map((c) => c.asset))
-      set({
+      const v = view ?? s.active
+      if (VIEWS.some((o) => o !== v && s.views[o].image)) {
+        // another photo of the same object: only this view and Generate onward change
+        dropView(s.views[v])
+        setView(v, { ...emptyView(), prompt: s.views[v].prompt, image: asset(file) })
+        set((st) => ({ stale: complete(st.stale, 2), viewWarnings: [] }))
+        return
+      }
+      drop(s.raw, s.print, s.parts)
+      for (const o of VIEWS) dropView(s.views[o])
+      const views = emptyViews()
+      views[v].image = asset(file)
+      rawSet({
         ...initial,
         palette: s.palette,
         saveOutputs: s.saveOutputs,
@@ -223,52 +322,113 @@ export const useStore = create<State>()((set, get) => {
         growPx: s.growPx,
         fmt: s.fmt,
         toasts: s.toasts,
+        generator: s.generator,
         runId: runId(),
-        image: asset(file),
+        views,
+        active: v,
+        ...views[v],
       })
     },
 
-    setSeg: (seg) => {
-      const old = get().seg
-      if (old) drop(old.cutout, old.mask, old.modelMask, ...old.candidates.map((c) => c.asset))
-      dropPre(get().pre)
-      set((s) => ({ seg, pre: null, stale: segmented(s) }))
+    setSeg: (seg, view) => {
+      const v = view ?? get().active
+      const old = get().views[v]
+      if (old.seg) drop(old.seg.cutout, old.seg.mask, old.seg.modelMask, ...old.seg.candidates.map((c) => c.asset))
+      dropPre(old.pre)
+      setView(v, { seg, pre: null }) // this view's preprocess result no longer matches
+      set((s) => ({ stale: segmented(s) }))
+      void get().refreshViewWarnings()
     },
-    setPre: (pre) => {
-      dropPre(get().pre)
-      set((s) => ({ pre, stale: complete(s.stale, 2) }))
+    setPre: (pre, view) => {
+      const v = view ?? get().active
+      dropPre(get().views[v].pre)
+      setView(v, { pre })
+      set((s) => ({ stale: complete(s.stale, 2) }))
     },
     setPreOpts: (patch) => {
       // Generate onward no longer matches; the preprocess step re-runs (debounced). A result of
       // another mode is dropped, not shown as stale.
+      // Same options for every view: all views' results follow the change.
       const s = get()
-      const pre = patch.mode && patch.mode !== s.preOpts.mode ? null : s.pre
-      if (!pre) dropPre(s.pre)
-      set({ preOpts: { ...s.preOpts, ...patch }, pre, stale: { ...complete(s.stale, 2), 2: !!pre } })
+      const modeChange = !!patch.mode && patch.mode !== s.preOpts.mode
+      if (modeChange)
+        for (const v of VIEWS) {
+          dropPre(s.views[v].pre)
+          setView(v, { pre: null })
+        }
+      const anyPre = VIEWS.some((v) => get().views[v].pre)
+      set({ preOpts: { ...s.preOpts, ...patch }, stale: { ...complete(s.stale, 2), 2: anyPre } })
     },
     setUseCutout: (on) => set((s) => ({ useCutout: on, stale: complete(s.stale, 2) })),
-    genInput: () => {
+    genInput: (view) => {
       const s = get()
-      if (!s.seg) return null
-      if (s.useCutout || s.preOpts.mode === 'none' || !s.pre) return { asset: s.seg.cutout, variant: 'cutout', hash: null }
-      return { asset: s.pre.image, variant: s.pre.meta.mode, hash: s.pre.meta.options_hash }
+      const { seg, pre } = s.views[view ?? s.active]
+      if (!seg) return null
+      if (s.useCutout || s.preOpts.mode === 'none' || !pre) return { asset: seg.cutout, variant: 'cutout', hash: null }
+      return { asset: pre.image, variant: pre.meta.mode, hash: pre.meta.options_hash }
+    },
+    genInputs: () => {
+      const s = get()
+      const out: Partial<Record<ViewName, GenInput>> = {}
+      for (const v of VIEWS) {
+        const input = s.include[v] || v === 'front' ? s.genInput(v) : null
+        if (input) out[v] = input
+      }
+      return out
+    },
+    preMismatch: () => {
+      const s = get()
+      const segd = VIEWS.filter((v) => s.views[v].seg)
+      if (s.preOpts.mode === 'none' || s.useCutout || segd.length < 2) return []
+      const key = (v: ViewName) => s.views[v].pre?.meta.options_hash ?? 'missing'
+      const counts = new Map<string, number>()
+      for (const v of segd) counts.set(key(v), (counts.get(key(v)) ?? 0) + 1)
+      const common = [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0]
+      return segd.filter((v) => key(v) !== common || key(v) === 'missing')
+    },
+    colourSources: () => {
+      // TODO(colour stages): pick, per part, the view that sees it most directly (its normal
+      // against each view's direction), and sample that view's original photo; never pre.image.
+      const s = get()
+      return Object.fromEntries(VIEWS.filter((v) => s.views[v].image).map((v) => [v, s.views[v].image!]))
+    },
+    refreshViewWarnings: async () => {
+      const s = get()
+      const cutouts = Object.fromEntries(VIEWS.filter((v) => s.views[v].seg).map((v) => [v, s.views[v].seg!.cutout.blob]))
+      if (Object.keys(cutouts).length < 2) return set({ viewWarnings: [] })
+      try {
+        const r = await api.checkViews(cutouts)
+        set({ viewWarnings: r.warnings })
+      } catch {
+        // advisory only: a failed check leaves the last warnings
+      }
     },
 
     runPreprocess: async () => {
       preCtrl?.abort()
       const s = get()
-      if (!s.seg || (s.busy && s.busy !== 2)) return
-      if (s.preOpts.mode === 'none') return get().setPre(null)
+      const views = VIEWS.filter((v) => s.views[v].seg)
+      if (!views.length || (s.busy && s.busy !== 2)) return
+      if (s.preOpts.mode === 'none') {
+        for (const v of views) get().setPre(null, v)
+        return
+      }
       const ctrl = new AbortController()
       preCtrl = ctrl
       set({ busy: 2, progress: null })
       try {
-        const r = await api.preprocess(s.seg.cutout.blob, { ...s.preOpts, ...saving() }, onProgress, ctrl.signal)
-        const png = (b: string) => b64Blob(b, 'image/png')
-        const [image, clusters, shading] = await Promise.all([png(r.rgba_png), png(r.clusters_png!), png(r.shading_png!)])
-        if (ctrl.signal.aborted) return
-        get().setPre({ image: asset(image), clusters: asset(clusters), shading: asset(shading), meta: r.meta as PreResult['meta'] })
-        ranIn(r.run_dir)
+        // the same options for every view, one request each
+        for (const v of views) {
+          const cutout = s.views[v].seg!.cutout.blob
+          const opts = { ...s.preOpts, ...saving(), ...viewOpt(v) }
+          const r = await api.preprocess(cutout, opts, onProgress, ctrl.signal)
+          const png = (b: string) => b64Blob(b, 'image/png')
+          const [image, clusters, shading] = await Promise.all([png(r.rgba_png), png(r.clusters_png!), png(r.shading_png!)])
+          if (ctrl.signal.aborted) return
+          if (get().views[v].seg?.cutout.blob !== cutout) continue // re-segmented meanwhile
+          get().setPre({ image: asset(image), clusters: asset(clusters), shading: asset(shading), meta: r.meta as PreResult['meta'] }, v)
+          ranIn(r.run_dir)
+        }
       } catch (e) {
         if (ctrl.signal.aborted) return
         const err = e instanceof ApiError ? e : new ApiError(String(e), 'client_error')
@@ -284,9 +444,9 @@ export const useStore = create<State>()((set, get) => {
       clearTimeout(preTimer)
       preTimer = setTimeout(() => get().runPreprocess(), PRE_DEBOUNCE_MS)
     },
-    setRaw: (glb, meta) => {
+    setRaw: (glb, meta, consistency = null) => {
       drop(get().raw)
-      set((s) => ({ raw: asset(glb), rawMeta: meta, stale: complete(s.stale, 3) }))
+      set((s) => ({ raw: asset(glb), rawMeta: meta, consistency, stale: complete(s.stale, 3) }))
     },
     setPrint: (glb, report) => {
       drop(get().print)
@@ -323,6 +483,7 @@ export const useStore = create<State>()((set, get) => {
 
     runSegment: async (maskIndex) => {
       const s = get()
+      const v = s.active
       if (!s.image) return
       const { mode, text, points, box, hardEdge } = s.prompt
       const opts = {
@@ -332,6 +493,7 @@ export const useStore = create<State>()((set, get) => {
         ...(maskIndex !== undefined ? { mask_index: maskIndex } : {}),
         ...(hardEdge ? { hard_edge: true } : {}),
         ...saving(),
+        ...viewOpt(v),
       }
       await task(1, async () => {
         const r = await api.segment(s.image!.blob, opts)
@@ -345,7 +507,7 @@ export const useStore = create<State>()((set, get) => {
             r.candidates.map(async (c) => ({ asset: asset(await png(c.preview_png)), score: c.score })),
           ),
           chosen: r.chosen,
-        })
+        }, v)
         ranIn(r.run_dir)
       })
     },
@@ -409,17 +571,20 @@ export const useStore = create<State>()((set, get) => {
     applyMaskEdits: async () => {
       const s = get()
       if (!s.image || !s.seg || !s.maskEdit) return
-      const { image, maskEdit } = s
+      const { image, maskEdit, active: v } = s
       await task(1, async () => {
-        const opts = { ...s.maskOpts, hard_edge: s.prompt.hardEdge, ...saving() }
+        const opts = { ...s.maskOpts, hard_edge: s.prompt.hardEdge, ...saving(), ...viewOpt(v) }
         const r = await api.segmentEdit(image.blob, await encodeMask(maskEdit), opts)
         const png = (b: string) => b64Blob(b, 'image/png')
         const cutout = asset(await png(r.cutout_png))
         const mask = asset(await png(r.mask_png))
-        const old = get().seg!
+        const view = get().views[v]
+        const old = view.seg!
         drop(old.cutout, old.mask === old.modelMask ? null : old.mask)
-        dropPre(get().pre)
-        set((st) => ({ seg: { ...old, cutout, mask }, pre: null, stale: segmented(st) }))
+        dropPre(view.pre)
+        setView(v, { seg: { ...old, cutout, mask }, pre: null })
+        set((st) => ({ stale: segmented(st) }))
+        void get().refreshViewWarnings()
         ranIn(r.run_dir)
       })
     },
@@ -427,12 +592,20 @@ export const useStore = create<State>()((set, get) => {
     runGenerate: async (newSeed) => {
       if (newSeed) set((s) => ({ genOpts: { ...s.genOpts, seed: randomSeed() } }))
       const s = get()
-      const input = s.genInput()
-      if (!input) return
+      const inputs = s.genInputs()
+      if (!inputs.front) return
+      const entries = Object.entries(inputs) as [ViewName, GenInput][]
       await task(3, async () => {
-        const opts = { ...s.genOpts, input_variant: input.variant, preprocess_hash: input.hash, ...saving() }
-        const r = await api.generate(input.asset.blob, opts, onProgress)
-        get().setRaw(await b64Blob(r.glb, 'model/gltf-binary'), r.meta)
+        const opts = {
+          ...s.genOpts,
+          generator: s.generator,
+          input_variant: Object.fromEntries(entries.map(([v, i]) => [v, i.variant])),
+          preprocess_hash: inputs.front!.hash,
+          ...saving(),
+        }
+        const blobs = Object.fromEntries(entries.map(([v, i]) => [v, i.asset.blob]))
+        const r = await api.generate(blobs, opts, onProgress)
+        get().setRaw(await b64Blob(r.glb, 'model/gltf-binary'), r.meta, r.consistency)
         ranIn(r.run_dir)
       })
     },

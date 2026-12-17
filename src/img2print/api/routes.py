@@ -16,15 +16,17 @@ from PIL import Image
 from pydantic import BaseModel, ValidationError
 
 from img2print.adapters import intrinsic
+from img2print.adapters.hunyuan3d_2mv import ViewName
 from img2print.api import schemas as s
 from img2print.config import get_settings
 from img2print.core.gpu import gpu_job
 from img2print.core.logs import timed
 from img2print.core.outputs import OutputSaver
 from img2print.core.progress import Report, error_event, ndjson_response
+from img2print.stages import consistency
 from img2print.stages import postprocess as pp
 from img2print.stages.export_3mf import export
-from img2print.stages.generate import generate
+from img2print.stages.generate import generate, pick_generator, view_warnings
 from img2print.stages.parts import PartsResult, merge_parts, reassign, segment_parts
 from img2print.stages.preprocess import preprocess
 from img2print.stages.segment import SegmentPrompt, cutout_from_mask, segment
@@ -38,6 +40,9 @@ STATUS = {"invalid_input": 422, "gpu_oom": 507, "internal_error": 500}  # 507: C
 
 ImageFile = Annotated[UploadFile, File(description="PNG, JPEG or WebP")]
 GlbFile = Annotated[UploadFile, File(description="binary glTF (.glb)")]
+ViewFile = Annotated[
+    UploadFile | None, File(description="optional view: RGBA cutout (or preprocessed) PNG")
+]
 
 
 def b64(data: bytes) -> str:
@@ -85,12 +90,16 @@ async def read_glb(f: UploadFile) -> bytes:
 def save(stage: str, opts: s.Options, files: dict[str, Any]) -> str | None:
     """Write the stage's options and files (bytes, or JSON-able) to the run folder if enabled."""
     saver = OutputSaver.for_request(opts.save_outputs, opts.run_id)
-    saver.save_json(f"{stage}_options.json", opts.model_dump())
+    view = getattr(opts, "view", None)
+    prefix = f"views/{view}/{stage}_" if view else f"{stage}_"
+    saver.save_json(f"{prefix}options.json", opts.model_dump())
     for name, value in files.items():
+        # "views/<view>/<file>" names go into that view's folder, without the stage prefix
+        path = name if name.startswith("views/") else f"{prefix}{name}"
         if isinstance(value, bytes):
-            saver.save_bytes(f"{stage}_{name}", value)
+            saver.save_bytes(path, value)
         else:
-            saver.save_json(f"{stage}_{name}", value)
+            saver.save_json(path, value)
     return str(saver.run_dir) if saver.run_dir else None
 
 
@@ -223,31 +232,131 @@ async def preprocess_endpoint(
     return await run("preprocess", lambda: fn(lambda pct, msg: None))
 
 
+def consistency_data(r: consistency.ConsistencyResult) -> s.ConsistencyReport:
+    views = {k: v | {"overlay_png": b64(v["overlay_png"])} for k, v in r.views.items()}
+    return s.ConsistencyReport.model_validate(
+        {"views": views, "verdict": r.verdict, "hint": r.hint}
+    )
+
+
 @router.post(
     "/generate",
     response_class=StreamingResponse,
     responses=s.ndjson_responses(s.GenerateResultEvent),
 )
 async def generate_endpoint(
-    image: Annotated[UploadFile, File(description="RGBA cutout PNG from /api/segment")],
+    view_front: Annotated[UploadFile, File(description="front view: RGBA cutout PNG")],
+    view_left: ViewFile = None,
+    view_back: ViewFile = None,
+    view_right: ViewFile = None,
     options: Annotated[str, Form(description=s.options_doc(s.GenerateOptions))] = "{}",
 ) -> StreamingResponse:
-    """Image to 3D mesh. NDJSON stream; takes the GPU lock."""
+    """Views to 3D mesh: one view -> Direct3D-S2, more -> Hunyuan3D-2mv (generator auto).
+    Multi-view runs end with a silhouette check per view. NDJSON stream; takes the GPU lock."""
     opts = parse(s.GenerateOptions, options)
-    data, img, ext = await read_image(image)
+    files: dict[ViewName, UploadFile | None] = {
+        "front": view_front,
+        "left": view_left,
+        "back": view_back,
+        "right": view_right,
+    }
+    uploads: dict[ViewName, tuple[bytes, Image.Image, str]] = {
+        k: await read_image(f) for k, f in files.items() if f is not None
+    }
+    try:
+        model = pick_generator(opts.generator, list(uploads))
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from None
+    for k, (_, img, _) in uploads.items():
+        if "A" not in img.getbands() or img.getchannel("A").getextrema()[1] == 0:
+            raise HTTPException(422, f"view {k}: the cutout needs a non-empty alpha channel")
+    views = {k: img for k, (_, img, _) in uploads.items()}
+    variants = opts.input_variant
+    if isinstance(variants, str):
+        variants = dict.fromkeys(views, variants)
 
     def fn(report: Report) -> dict[str, Any]:
-        r = generate(img, report, opts.resolution, opts.steps, opts.guidance, opts.seed)
+        multi = len(views) > 1
+        r = generate(
+            views,
+            (lambda p, m: report(0.9 * p, m)) if multi else report,
+            resolution=opts.resolution,
+            steps=opts.steps,
+            guidance=opts.guidance,
+            seed=opts.seed,
+            generator=model,  # type: ignore[arg-type]
+            octree_resolution=opts.octree_resolution,
+            num_chunks=opts.num_chunks,
+        )
         meta = r.meta | {
-            "input_variant": opts.input_variant,
+            "input_variant": {k: variants.get(k, "cutout") for k in views},
             "preprocess_hash": opts.preprocess_hash,
         }
-        files = {f"input.{ext}": data, "mesh.glb": r.glb, "meta.json": meta}
+        out: dict[str, Any] = {"mesh.glb": r.glb, "meta.json": meta}
+        for k, (data, _, ext) in uploads.items():
+            out[f"views/{k}/generate_input.{ext}"] = data
+        check = None
+        if multi:
+            report(0.95, "checking the views against the mesh")
+            c = consistency.check(r.glb, views)
+            check = consistency_data(c)
+            out |= {f"consistency_{k}.png": v["overlay_png"] for k, v in c.views.items()}
+            out["consistency.json"] = check.model_dump(
+                exclude={"views": {"__all__": {"overlay_png"}}}
+            )
         return s.GenerateData(
-            glb=b64(r.glb), meta=meta, run_dir=save("generate", opts, files)
+            glb=b64(r.glb), meta=meta, consistency=check, run_dir=save("generate", opts, out)
         ).model_dump()
 
     return ndjson_response("generate", fn, gpu=True)
+
+
+@router.post("/views/check")
+async def views_check_endpoint(
+    view_front: ViewFile = None,
+    view_left: ViewFile = None,
+    view_back: ViewFile = None,
+    view_right: ViewFile = None,
+) -> dict[str, list[str]]:
+    """Warnings for views whose masks disagree (before generating). CPU only."""
+    files: dict[ViewName, UploadFile | None] = {
+        "front": view_front, "left": view_left, "back": view_back, "right": view_right
+    }  # fmt: skip
+    views = {k: (await read_image(f))[1].convert("RGBA") for k, f in files.items() if f}
+    return {"warnings": view_warnings(views)}
+
+
+@router.post("/consistency", response_model=s.ConsistencyReport)
+async def consistency_endpoint(
+    glb: GlbFile,
+    view_front: ViewFile = None,
+    view_left: ViewFile = None,
+    view_back: ViewFile = None,
+    view_right: ViewFile = None,
+    options: Annotated[str, Form(description=s.options_doc(s.Options))] = "{}",
+) -> dict[str, Any]:
+    """Re-check a generated GLB against the views' masks (a cutout's alpha, or an L mask).
+    CPU only."""
+    opts = parse(s.Options, options)
+    data = await read_glb(glb)
+    files: dict[ViewName, UploadFile | None] = {
+        "front": view_front,
+        "left": view_left,
+        "back": view_back,
+        "right": view_right,
+    }
+    masks: dict[ViewName, Image.Image] = {
+        k: (await read_image(f))[1] for k, f in files.items() if f is not None
+    }
+    if not masks:
+        raise HTTPException(422, "send at least one view mask")
+
+    def fn() -> dict[str, Any]:
+        c = consistency.check(data, masks)
+        save("consistency", opts, {f"{k}.png": v["overlay_png"] for k, v in c.views.items()})
+        return consistency_data(c).model_dump()
+
+    return await run("consistency", fn)
 
 
 @router.post("/postprocess", response_model=s.PostprocessResponse)

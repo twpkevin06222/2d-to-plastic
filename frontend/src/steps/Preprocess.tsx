@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../api'
-import { useStore, type PreMode } from '../store'
+import { useStore, VIEWS, type PreMode } from '../store'
 import { ProgressBar } from '../ui'
+import { PreStrip } from './Views'
 
 const MODEL = 'marigold_iid_lighting'
 const MODES: [PreMode, string][] = [
@@ -26,11 +27,13 @@ function useModelAvailable() {
 }
 
 export function PreprocessPanel() {
-  const { seg, pre, preOpts: o, busy, set, setPreOpts, runPreprocess, schedulePreprocess } = useStore()
+  const { views, pre, preOpts: o, busy, set, setPreOpts, runPreprocess, schedulePreprocess } = useStore()
   const modelOk = useModelAvailable()
-  // Live re-run (debounced) when the options or the cutout change; not for the GPU model.
-  const key = `${JSON.stringify(o)} ${seg?.cutout.url}`
-  const last = useRef(pre || o.mode === 'none' ? key : '')
+  // Live re-run (debounced) when the options or any view's cutout change; not for the GPU model.
+  const segd = VIEWS.filter((v) => views[v].seg)
+  const allDone = segd.every((v) => views[v].pre)
+  const key = `${JSON.stringify(o)} ${segd.map((v) => views[v].seg!.cutout.url).join(' ')}`
+  const last = useRef(allDone || o.mode === 'none' ? key : '')
   useEffect(() => {
     if (key === last.current || o.mode === 'shading_model') return
     last.current = key
@@ -137,12 +140,13 @@ export function PreprocessPanel() {
         <button
           id="accept-preprocess"
           className="primary"
-          disabled={o.mode !== 'none' && !pre}
+          disabled={o.mode !== 'none' && !allDone}
           onClick={() => set({ step: 3 })}
         >
           Next: generate
         </button>
       </section>
+      <PreStrip />
     </>
   )
 }

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Report } from './api'
 import { complete, FRESH } from './stale'
-import { partColors, PRE_DEBOUNCE_MS, type PreResult, useStore } from './store'
+import { autoGenerator, partColors, PRE_DEBOUNCE_MS, type PreResult, useStore } from './store'
 
 const blob = (s = 'x') => new Blob([s])
 const seg = () => {
@@ -181,5 +181,73 @@ describe('debounced preprocess', () => {
     await first
     expect(signals[0].aborted).toBe(true)
     expect(st().toasts).toHaveLength(toasts)
+  })
+})
+
+describe('multi-view', () => {
+  beforeEach(() => {
+    vi.stubGlobal('fetch', () => Promise.reject(new Error('offline'))) // the view-check call
+    const st = useStore.getState
+    st().setImage(blob('front photo'), 'front')
+    st().setSeg(seg(), 'front')
+    st().setImage(blob('left photo'), 'left')
+    st().setSeg(seg(), 'left')
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('a second view keeps the first, and the active fields mirror the active view', () => {
+    const st = useStore.getState
+    expect(st().views.front.seg).not.toBeNull()
+    expect(st().views.left.seg).not.toBeNull()
+    st().switchView('left')
+    expect(st().seg).toBe(st().views.left.seg)
+    st().set({ prompt: { ...st().prompt, text: 'dog' } }) // the panel edits "the current view"
+    expect(st().views.left.prompt.text).toBe('dog')
+    expect(st().views.front.prompt.text).toBe('')
+    st().copyPromptToAll()
+    expect(st().views.back.prompt).toMatchObject({ mode: 'text', text: 'dog' })
+  })
+
+  it('changing one view drops only its preprocess result, and stales Generate onward', () => {
+    const st = useStore.getState
+    st().setPreOpts({ mode: 'shading_classical' })
+    st().setPre(preResult(), 'front')
+    st().setPre(preResult(), 'left')
+    st().setRaw(blob('raw'), {})
+    expect(st().stale).toMatchObject({ 2: false, 3: false })
+    st().setSeg(seg(), 'left') // re-segment the left view
+    expect(st().views.left.pre).toBeNull()
+    expect(st().views.front.pre).not.toBeNull()
+    expect(st().stale).toMatchObject({ 3: true, 4: true })
+    expect(st().preMismatch()).toEqual(['left'])
+    st().setImage(blob('new left photo'), 'left') // a new photo for one view
+    expect(st().views.front.seg).not.toBeNull()
+    expect(st().views.left.seg).toBeNull()
+  })
+
+  it('generate sends the included views; front is always in', () => {
+    const st = useStore.getState
+    expect(Object.keys(st().genInputs())).toEqual(['front', 'left'])
+    st().set({ include: { ...st().include, left: false, front: false } })
+    expect(Object.keys(st().genInputs())).toEqual(['front'])
+  })
+
+  it('auto routing label', () => {
+    expect(autoGenerator(['front'])).toEqual({ pick: 'direct3d_s2', why: '1 view → Direct3D-S2' })
+    expect(autoGenerator(['front', 'left', 'back'])).toEqual({ pick: 'hunyuan3d_2mv', why: '3 views → Hunyuan3D-2mv' })
+  })
+
+  it('swapping the side labels moves all their state and stales Generate onward', () => {
+    const st = useStore.getState
+    st().setImage(blob('right photo'), 'right')
+    const left = st().views.left
+    const right = st().views.right
+    st().setRaw(blob('raw'), {})
+    st().switchView('left')
+    st().swapSides()
+    expect(st().views.left).toBe(right)
+    expect(st().views.right).toBe(left)
+    expect(st().image).toBe(right.image) // the active (left) tab now shows the other photo
+    expect(st().stale).toMatchObject({ 1: false, 3: true })
   })
 })

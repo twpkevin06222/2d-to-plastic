@@ -1,5 +1,6 @@
 import { useStore, type MaskTool, type PromptMode } from '../store'
 import { NumberField, ProgressBar } from '../ui'
+import { CaptureTips, CutoutStrip, ViewHint, ViewTabs } from './Views'
 
 const TOOLS: [MaskTool, string][] = [
   ['view', 'View'],
@@ -15,7 +16,7 @@ const MODES: [PromptMode, string][] = [
 ]
 
 export function SegmentPanel() {
-  const { image, seg, prompt, busy, stale, set, setImage, runSegment } = useStore()
+  const { image, seg, prompt, busy, stale, active, set, setImage, runSegment, copyPromptToAll } = useStore()
   const ready =
     !!image &&
     !busy &&
@@ -25,6 +26,11 @@ export function SegmentPanel() {
   return (
     <>
       <section>
+        <ViewTabs />
+        <ViewHint />
+        <CaptureTips />
+      </section>
+      <section>
         <label className="file-button">
           <input
             id="image-pick"
@@ -32,7 +38,7 @@ export function SegmentPanel() {
             accept="image/png,image/jpeg,image/webp"
             onChange={(e) => e.target.files?.[0] && setImage(e.target.files[0])}
           />
-          {image ? 'Choose another image' : 'Choose image'}
+          {image ? `Choose another ${active} photo` : `Choose the ${active} photo`}
         </label>
       </section>
       <section>
@@ -59,6 +65,11 @@ export function SegmentPanel() {
             onChange={(e) => set({ prompt: { ...prompt, text: e.target.value } })}
             onKeyDown={(e) => e.key === 'Enter' && ready && runSegment()}
           />
+        )}
+        {prompt.mode === 'text' && (
+          <button id="copy-prompt" className="link" disabled={!prompt.text.trim()} onClick={copyPromptToAll}>
+            Copy prompt to all views
+          </button>
         )}
         {prompt.mode === 'points' && (
           <div className="row">
@@ -114,10 +125,11 @@ export function SegmentPanel() {
           <h3>Cutout</h3>
           <img className="cutout" src={seg.cutout.url} alt="cutout" />
           <button id="accept-cutout" className="primary" onClick={() => set({ step: 2 })}>
-            Accept cutout
+            Accept cutout{active === 'front' ? '' : 's'}
           </button>
         </section>
       )}
+      <CutoutStrip />
     </>
   )
 }

@@ -42,13 +42,15 @@ class OutputSaver:
     def save_bytes(self, name: str, data: bytes) -> Path | None:
         if not self.enabled:
             return None
-        if Path(name).name != name:
-            raise ValueError(f"output name must be a plain file name: {name!r}")
+        rel = Path(name)
+        if rel.is_absolute() or not rel.parts or any(p in ("", ".", "..") for p in rel.parts):
+            raise ValueError(f"output name must be a relative path inside the run: {name!r}")
         if self._dir is None:
             stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
             self._dir = self._root / (self._run_id or f"{stamp}_{uuid.uuid4().hex[:8]}")
             self._dir.mkdir(parents=True, exist_ok=True)
-        path = self._dir / name
+        path = self._dir / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
         return path
 
