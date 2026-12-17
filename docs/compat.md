@@ -71,6 +71,8 @@ System prerequisites (not installable by uv):
 git submodule update --init
 UV_CONCURRENT_BUILDS=1 uv sync    # first run builds 6 packages from source, 17 min on 20 cores
 
+# All of the downloads below, verified against models.lock.json (SHA-256 per file):
+#   uv run python scripts/download_models.py
 M=${IMG2PRINT_MODEL_DIR:-~/.cache/img2print/models}
 hf download facebook/sam3 sam3.pt config.json --revision 3c879f39826c281e95690f02c7821c4de09afae7 --local-dir $M/sam3
 hf download ZhengPeng7/BiRefNet_HR-matting --revision 5d6b6f8adcb5b417c871b1d84ceaae9871355b7f --local-dir $M/BiRefNet_HR-matting

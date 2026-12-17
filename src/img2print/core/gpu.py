@@ -1,9 +1,7 @@
 """Single asyncio GPU lock + VRAM helpers."""
 
 import asyncio
-import logging
 import platform
-import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -11,8 +9,8 @@ from typing import Any
 import torch
 
 from img2print.config import get_settings
+from img2print.core.logs import timed
 
-log = logging.getLogger(__name__)
 GIB = 1024**3
 
 # One GPU job at a time. Held by the request coroutine while the job runs in a worker thread.
@@ -30,18 +28,10 @@ def _device() -> torch.device:
 
 @asynccontextmanager
 async def gpu_job(name: str = "gpu job") -> AsyncIterator[None]:
-    """Serialise GPU work; log duration and peak allocated VRAM of the job."""
+    """Serialise GPU work; log the job's duration and peak allocated VRAM."""
     async with _gpu_lock:
-        cuda = torch.cuda.is_available()
-        if cuda:
-            torch.cuda.init()  # type: ignore[no-untyped-call]  # resetting stats before CUDA is initialised raises
-            torch.cuda.reset_peak_memory_stats(_device())
-        t0 = time.perf_counter()
-        try:
+        with timed(name, gpu=True):
             yield
-        finally:
-            peak = torch.cuda.max_memory_allocated(_device()) / GIB if cuda else 0.0
-            log.info("%s: %.2f s, peak VRAM %.2f GB", name, time.perf_counter() - t0, peak)
 
 
 def vram_info() -> dict[str, Any]:

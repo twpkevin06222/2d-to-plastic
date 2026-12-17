@@ -1,0 +1,87 @@
+{
+  "_comment": "Pinned model weights; scripts/download_models.py fetches and verifies them. Revisions as in docs/compat.md.",
+  "huggingface": [
+    {
+      "name": "sam3",
+      "repo": "facebook/sam3",
+      "revision": "3c879f39826c281e95690f02c7821c4de09afae7",
+      "dir": "sam3",
+      "gated": true,
+      "files": {
+        "sam3.pt": "9999e2341ceef5e136daa386eecb55cb414446a00ac2b55eb2dfd2f7c3cf8c9e",
+        "config.json": "4616385e4b21f2e5e22c875b65679185cbccfa95de42542b9166f7dc3d57160f"
+      }
+    },
+    {
+      "name": "birefnet_hr_matting",
+      "repo": "ZhengPeng7/BiRefNet_HR-matting",
+      "revision": "5d6b6f8adcb5b417c871b1d84ceaae9871355b7f",
+      "dir": "BiRefNet_HR-matting",
+      "files": {
+        "config.json": "d0b779ee9a76bf079673c5852c346f439591f016ca0d778a87bbd1dcbe24398a",
+        "birefnet.py": "2a45b4e0ece72d7c4212bca1a988e7d7e52bfe9f98ec59c58b8809c8a8b7a831",
+        "BiRefNet_config.py": "e7b8c2a74f6cea6a59553d517f71d47f2c1d90e670a13416af17c25fe2f3dc52",
+        "model.safetensors": "a5a4de698739ea5e0e8bbab28e1b293dde95092b87a442d566cbc585c53cef55"
+      }
+    },
+    {
+      "name": "direct3d_s2",
+      "repo": "wushuang98/Direct3D-S2",
+      "revision": "5289882b0f22e7ba377ddd4e82bd378eb82deb89",
+      "dir": "Direct3D-S2",
+      "files": {
+        "direct3d-s2-v-1-1/config.yaml": "95f8c47d4e396e801a46858a315e3183723a4aab099b52ccc4bf5e7f31fb23bb",
+        "direct3d-s2-v-1-1/model_dense.ckpt": "5e6598155f907ca15eb9e4fb96905f9df4d10ebc319f9567ea947db8c684d8fd",
+        "direct3d-s2-v-1-1/model_sparse_512.ckpt": "c54cd5527d6b040a931e00f7f6edd9460180726bce21cde03c7fe5c4f646e151",
+        "direct3d-s2-v-1-1/model_sparse_1024.ckpt": "c3349a91b1ee0d5843bfca4077e4d526f8e0856bd8a03c9f097b3312f386642d",
+        "direct3d-s2-v-1-1/model_refiner.ckpt": "2eb0f70d323a43d63ab37c91790c8a7c2b9ada1d7771ffe99ef7a647bdbc99e4",
+        "direct3d-s2-v-1-1/model_refiner_1024.ckpt": "e75e405067f5c3eed48b2e46ee752e1f6593bf9a0db421cb4d694a677958460a"
+      }
+    },
+    {
+      "name": "p3sam",
+      "repo": "tencent/Hunyuan3D-Part",
+      "revision": "677174466c53571e8bacd5050dff5948734a1a4d",
+      "dir": "Hunyuan3D-Part",
+      "files": {
+        "p3sam/p3sam.safetensors": "eb76550cfbe06f154c6e9b17167ccfc28222bb4a216ec7b12ac2bf7d762de38c",
+        "p3sam/config.json": "fe06e1ef59ff61754e5dad2972eddad0cba397fdaddfc1959eebf82506fb5e9a",
+        "LICENSE.txt": "e182ee41c13d854c2e9d2ccbfde0c000998b09b74bebedb3eaad78a9103828b7",
+        "NOTICE.txt": "b03a519c81c6f88e7decf5e5909d974f57e37ec5494e0ceead27185548ae8c0f"
+      }
+    },
+    {
+      "name": "sonata",
+      "repo": "facebook/sonata",
+      "revision": "df99897472c09f91ba9288da0a034aacffc0b010",
+      "dir": "sonata",
+      "files": {
+        "sonata.pth": "c5ced5acdae30d1c469713398073a866e25e6e414e23feed5dc025373657ac50"
+      }
+    },
+    {
+      "name": "partfield",
+      "repo": "mikaelaangel/partfield-ckpt",
+      "revision": "90b9b1e08b6a12fdcb6ee26b4854a26235e1765f",
+      "dir": "partfield",
+      "files": {
+        "model_objaverse.ckpt": "463efc8a3afd3913142aa025e0125c00f16ef452b8de6a132ebe32bbe7877ee4",
+        "LICENSE": "7f4e09294a6846de26b25c477f2ae42d38777f2332d14812aa0a26be3b1a1ff5"
+      }
+    }
+  ],
+  "torch_hub": {
+    "_comment": "DINOv2 ViT-L/14-reg, Direct3D-S2's image encoder, loaded with torch.hub from <model_dir>/torch/hub.",
+    "code": {
+      "repo": "facebookresearch/dinov2",
+      "commit": "7764ea0f912e53c92e82eb78a2a1631e92725fc8",
+      "dir": "facebookresearch_dinov2_main",
+      "tree_sha256": "71fce3dad7f39787df390e06fdc478bc92895441e7886adefce9f164f3f46315"
+    },
+    "weights": {
+      "url": "https://dl.fbaipublicfiles.com/dinov2/dinov2_vitl14/dinov2_vitl14_reg4_pretrain.pth",
+      "file": "dinov2_vitl14_reg4_pretrain.pth",
+      "sha256": "36e4deffbaef061a2576705b0c36f93621e2ae20bf6274694821b0b492551b51"
+    }
+  }
+}

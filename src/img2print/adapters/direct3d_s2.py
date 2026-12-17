@@ -26,6 +26,10 @@ def load(device: str) -> Any:
         sys.path.insert(0, str(REPO))  # not pip-installable: no top-level __init__.py
     from direct3d_s2.pipeline import Direct3DS2Pipeline
 
+    # Its DINOv2 encoder comes from torch.hub: use the pinned copy scripts/download_models.py
+    # puts in the weights folder, not GitHub main or ~/.cache/torch.
+    torch.hub.set_dir(str(get_settings().model_dir / "torch/hub"))
+
     pipe = Direct3DS2Pipeline.from_pretrained(
         str(get_settings().model_dir / "Direct3D-S2/direct3d-s2-v-1-1")
     )

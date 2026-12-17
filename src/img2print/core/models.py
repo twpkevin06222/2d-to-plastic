@@ -67,6 +67,24 @@ class ModelManager:
                      _fmt(entry.actual_vram_gb))  # fmt: skip
             return entry.model
 
+    def preload(self, names: list[str]) -> list[str]:
+        """Load the models in order while they fit the budget next to what is loaded; never
+        evict. Returns the names loaded; the rest load on first use."""
+        loaded = []
+        with self._lock:
+            for name in names:
+                entry = self._entry(name)
+                if name in self._loaded:
+                    continue
+                if self._loaded_est_gb() + entry.est_vram_gb > self.budget_gb:
+                    log.warning(
+                        "preload: skipped %s, over the %.1f GB budget", name, self.budget_gb
+                    )
+                    continue
+                self.get(name)
+                loaded.append(name)
+        return loaded
+
     def unload(self, name: str) -> None:
         with self._lock:
             entry = self._entry(name)

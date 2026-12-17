@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -19,6 +20,9 @@ class Settings(BaseSettings):
     generate_max_faces: int = 1_000_000
     print_target_faces: int = 300_000
     log_level: str = "INFO"
+    log_format: Literal["json", "text"] = "json"
+    # Stages whose models load at startup, e.g. "segment,generate"; within the VRAM budget.
+    preload: str = ""
 
     @field_validator("output_dir", "model_dir")
     @classmethod
