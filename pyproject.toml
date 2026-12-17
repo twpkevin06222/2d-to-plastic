@@ -165,3 +165,9 @@ ignore_missing_imports = true
 [[tool.mypy.overrides]]
 module = ["trimesh", "trimesh.*"]
 follow_imports = "skip"
+
+# diffusers is only in the `models` group (not installed in CI); typed as Any either way.
+[[tool.mypy.overrides]]
+module = ["diffusers", "diffusers.*"]
+follow_imports = "skip"
+ignore_missing_imports = true

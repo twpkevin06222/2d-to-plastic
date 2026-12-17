@@ -24,7 +24,7 @@ def available() -> bool:
 def load(device: str) -> Any:
     from diffusers import MarigoldIntrinsicsPipeline
 
-    pipe = MarigoldIntrinsicsPipeline.from_pretrained(  # type: ignore[no-untyped-call]
+    pipe = MarigoldIntrinsicsPipeline.from_pretrained(
         str(get_settings().model_dir / FOLDER), variant="fp16", torch_dtype=torch.float16
     ).to(device)
     pipe.set_progress_bar_config(disable=True)
