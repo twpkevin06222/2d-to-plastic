@@ -12,25 +12,25 @@ Single user, single GPU, runs on your machine: nothing is uploaded anywhere.
 
 ## Example
 
-A dog photographed from the front, the back and its right side, cut out by SAM 3 with
-**Hard edge**:
-
 ![Cutouts of a dog from the front, back and right](docs/images/readme_views.png)
 
-The generated meshes, all with the same seed (42) and each model's default settings
-(Direct3D-S2 at resolution 512, Hunyuan3D-2mv at octree resolution 380, 50 steps): both
-generators from the **front photo alone**, then Hunyuan3D-2mv from the **front, back and right**
-photos. The extra views reshape the profile, the tail and the raised head, which the dog holds
-in the back and side photos:
+*A dog photographed from the front, the back and its right side, cut out by SAM 3 with Hard edge.*
 
-![Direct3D-S2 and Hunyuan3D-2mv from the front photo, and Hunyuan3D-2mv from three views, turning 360 degrees](docs/images/readme_turntable.gif)
+![Direct3D-S2 and Hunyuan3D-2mv meshes from the front photo, turning 360 degrees](docs/images/readme_turntable.gif)
 
-To redo the cutout strip and the turntable with your own cutouts, with the app running:
-`uv run python -m scripts.readme_visuals --front f.png --back b.png --right r.png`.
+*From the front photo only: Direct3D-S2 (resolution 512) and Hunyuan3D-2mv (octree 380), 50 steps, seed 42.*
 
-And printed, on the printer's plate:
+![Hunyuan3D-2mv mesh from the front, back and right photos, turning 360 degrees](docs/images/readme_turntable_3view.gif)
+
+*Hunyuan3D-2mv from the front, back and right photos, same settings and seed (head raised as in
+the back and side photos).*
 
 <img src="docs/images/readme_print.jpg" alt="The printed dog standing on the build plate of a 3D printer" width="400">
+
+*Printed on a Bambu Lab printer.*
+
+To redo the cutout strip and both turntables with your own cutouts, with the app running:
+`uv run python -m scripts.readme_visuals --front f.png --back b.png --right r.png`.
 
 ## Pipeline
 
