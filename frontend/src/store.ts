@@ -88,7 +88,7 @@ const emptyView = () => ({
     text: '',
     points: [] as Point[],
     box: null as Box | null,
-    hardEdge: false,
+    hardEdge: true, // 0/1 alpha: no half-transparent matte for the generator to turn into flaky sheets
   },
   seg: null as SegResult | null,
   maskEdit: null as MaskEdit | null,
