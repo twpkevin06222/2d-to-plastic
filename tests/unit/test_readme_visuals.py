@@ -4,7 +4,7 @@ import trimesh
 from PIL import Image
 
 pytest.importorskip("pyvista")  # the models group, not installed in CI
-from scripts.readme_visuals import load, tile, turntable, view_half  # noqa: E402
+from scripts.readme_visuals import load, tile, turntable  # noqa: E402
 
 
 def glb(mesh: trimesh.Trimesh) -> bytes:
@@ -37,15 +37,3 @@ def test_turntable_frames_are_equal_and_show_every_mesh() -> None:
     a = np.asarray(frames[0].convert("L"))
     half = a.shape[1] // 2
     assert (a[:, :half] < 250).any() and (a[:, half:] < 250).any()  # each panel has a mesh
-
-
-def test_a_shared_scale_keeps_sizes_comparable_across_turntables() -> None:
-    small = load(glb(trimesh.creation.box([1, 1, 1])))
-    big = load(glb(trimesh.creation.box([2, 2, 2])))
-    shared = view_half([small, big])
-
-    def covered(half: float | None) -> int:
-        frame = turntable({"m": small}, frames=1, size=64, half=half)[0]
-        return int((np.asarray(frame.convert("L")) < 250).sum())
-
-    assert covered(shared) < covered(None)  # drawn at the big box's scale, so smaller

@@ -1,12 +1,12 @@
-"""README visuals: the view cutouts and two turntables of generated meshes, all with the same
-seed and one scale: Direct3D-S2 next to Hunyuan3D-2mv from the front cutout only, and
+"""README visuals: the view cutouts, and a turntable of the generated meshes side by side, all
+with the same seed: Direct3D-S2 and Hunyuan3D-2mv from the front cutout only, and
 Hunyuan3D-2mv from the front, back and right cutouts.
 
     uv run python -m scripts.readme_visuals --front f.png --back b.png --right r.png [--seed 42]
 
 Generates through the running app (docker compose up, or make dev) at --url, caches the meshes
 in outputs/readme_visuals/ by input views and seed (--regen to redo them), and writes
-docs/images/readme_views.png, readme_turntable.gif and readme_turntable_3view.gif.
+docs/images/readme_views.png and docs/images/readme_turntable.gif.
 """
 
 import argparse
@@ -29,11 +29,12 @@ BG = (255, 255, 255)
 INK = (90, 90, 90)
 D3D = {"generator": "direct3d_s2", "resolution": 512, "steps": 50}  # the app's defaults
 HY = {"generator": "hunyuan3d_2mv", "octree_resolution": 380, "steps": 50}
-# GIF -> its panels: (model label, generate options besides the seed, views the model gets)
-GIFS = {
-    "readme_turntable.gif": [("Direct3D-S2", D3D, ["front"]), ("Hunyuan3D-2mv", HY, ["front"])],
-    "readme_turntable_3view.gif": [("Hunyuan3D-2mv", HY, ["front", "back", "right"])],
-}
+# (model label, generate options besides the seed, views it gets), one turntable panel each
+RUNS = [
+    ("Direct3D-S2", D3D, ["front"]),
+    ("Hunyuan3D-2mv", HY, ["front"]),
+    ("Hunyuan3D-2mv", HY, ["front", "back", "right"]),
+]
 
 
 def font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -107,22 +108,13 @@ def load(glb: bytes) -> pv.PolyData:
     return pv.PolyData(v, faces)
 
 
-def view_half(meshes: list[pv.PolyData]) -> float:
-    """Half the view height that fits every mesh at every turntable angle."""
-    radius = max(float(np.linalg.norm(m.points[:, [0, 2]], axis=1).max()) for m in meshes)
-    height = max(float(m.points[:, 1].max()) for m in meshes)
-    return 0.55 * max(height, 2 * radius)
-
-
-def turntable(
-    meshes: dict[str, pv.PolyData], frames: int, size: int, half: float | None = None
-) -> list[Image.Image]:
+def turntable(meshes: dict[str, pv.PolyData], frames: int, size: int) -> list[Image.Image]:
     """Frames of every mesh turning once around the vertical axis, side by side, titled by its
-    key (a "\n" splits it into a title and a smaller subtitle). Fixed orthographic camera on +Z
-    (the front), fixed lights, one scale for all meshes and angles: `half` (view_half) to share
-    it with another turntable, else fitted to these meshes."""
-    half = half or view_half(list(meshes.values()))
+    key (a "\n" splits it into a title and a smaller subtitle). Fixed
+    orthographic camera on +Z (the front), fixed lights, one scale for all meshes and angles."""
+    radius = max(float(np.linalg.norm(m.points[:, [0, 2]], axis=1).max()) for m in meshes.values())
     height = max(float(m.points[:, 1].max()) for m in meshes.values())
+    half = 0.55 * max(height, 2 * radius)  # parallel scale = half the view height
     panels = []
     for mesh in meshes.values():
         p = pv.Plotter(off_screen=True, window_size=(size, size))
@@ -169,28 +161,24 @@ def main() -> None:
     print(f"views -> {OUT / 'readme_views.png'}")
 
     paths = {"front": args.front, "back": args.back, "right": args.right}
-    gifs: dict[str, dict[str, pv.PolyData]] = {}
-    for gif, runs in GIFS.items():
-        gifs[gif] = {}
-        for model, opts, views in runs:
-            used = {v: paths[v] for v in views}
-            key = hashlib.sha256(b"".join(p.read_bytes() for p in used.values())).hexdigest()[:8]
-            path = CACHE / f"{opts['generator']}_{key}_seed{args.seed}.glb"
-            if args.regen or not path.exists():
-                print(f"{model}: generating from {', '.join(views)}, seed {args.seed}")
-                path.write_bytes(generate(args.url, used, {**opts, "seed": args.seed}))
-            name = f"{model}\n{' + '.join(views) if len(views) > 1 else 'front only'}"
-            gifs[gif][name] = load(path.read_bytes())
-            print(f"{model} ({', '.join(views)}): {gifs[gif][name].n_cells:,} faces ({path})")
+    meshes = {}
+    for model, opts, views in RUNS:
+        used = {v: paths[v] for v in views}
+        key = hashlib.sha256(b"".join(p.read_bytes() for p in used.values())).hexdigest()[:8]
+        path = CACHE / f"{opts['generator']}_{key}_seed{args.seed}.glb"
+        name = f"{model}\n{' + '.join(views) if len(views) > 1 else 'front only'}"
+        if args.regen or not path.exists():
+            print(f"{model}: generating from {', '.join(views)}, seed {args.seed}")
+            path.write_bytes(generate(args.url, used, {**opts, "seed": args.seed}))
+        meshes[name] = load(path.read_bytes())
+        print(f"{model} ({', '.join(views)}): {meshes[name].n_cells:,} faces ({path})")
 
-    half = view_half([m for meshes in gifs.values() for m in meshes.values()])
-    for gif, meshes in gifs.items():
-        frames = turntable(meshes, args.frames, args.size, half)
-        out = OUT / gif
-        frames[0].save(
-            out, save_all=True, append_images=frames[1:], duration=80, loop=0, optimize=True
-        )
-        print(f"turntable -> {out} ({out.stat().st_size / 1e6:.1f} MB, {len(frames)} frames)")
+    frames = turntable(meshes, args.frames, args.size)
+    caption = f"seed {args.seed}, each model's default settings"
+    frames = [label(f, caption, 18, top=False) for f in frames]
+    gif = OUT / "readme_turntable.gif"
+    frames[0].save(gif, save_all=True, append_images=frames[1:], duration=80, loop=0, optimize=True)
+    print(f"turntable -> {gif} ({gif.stat().st_size / 1e6:.1f} MB, {len(frames)} frames)")
 
 
 if __name__ == "__main__":
