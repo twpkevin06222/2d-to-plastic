@@ -10,6 +10,21 @@ Bambu Studio with the parts and AMS colours already assigned.
 
 Single user, single GPU, runs on your machine: nothing is uploaded anywhere.
 
+## Example
+
+A dog photographed from the front, the back and its right side, cut out by SAM 3 with
+**Hard edge**:
+
+![Cutouts of a dog from the front, back and right](docs/images/readme_views.png)
+
+Both generators from the **front photo alone**, with the same seed (42) and each one's default
+settings (Direct3D-S2 at resolution 512, Hunyuan3D-2mv at octree resolution 380, 50 steps):
+
+![Direct3D-S2 and Hunyuan3D-2mv meshes of the dog turning 360 degrees](docs/images/readme_turntable.gif)
+
+To redo these with your own cutouts, with the app running:
+`uv run python -m scripts.readme_visuals --front f.png --back b.png --right r.png`.
+
 ## Pipeline
 
 ```mermaid
@@ -250,7 +265,7 @@ Run them as modules, not as files.
 src/img2print/   api/ (FastAPI), core/ (GPU lock, model manager, logs), stages/, mesh/, adapters/
 frontend/        React + Vite + react-three-fiber UI
 third_party/     model repos as pinned git submodules (never edited)
-scripts/         download_models.py, check_env.py, run_stage.py, spike/ (one per model)
+scripts/         download_models.py, check_env.py, run_stage.py, readme_visuals.py, spike/
 tests/           unit/, integration/ (GPU), fixtures/ (photos, cutouts, meshes)
 docs/            compat.md (versions, install notes, licences), 3mf-notes.md
 ```
