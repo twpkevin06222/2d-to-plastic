@@ -1,10 +1,11 @@
-"""README visuals: the view cutouts, and a turntable of Direct3D-S2 next to Hunyuan3D-2mv, both
-generated from the front cutout only with the same seed.
+"""README visuals: the view cutouts, and a turntable of the generated meshes side by side, all
+with the same seed: Direct3D-S2 and Hunyuan3D-2mv from the front cutout only, and
+Hunyuan3D-2mv from the front, back and right cutouts.
 
     uv run python -m scripts.readme_visuals --front f.png --back b.png --right r.png [--seed 42]
 
 Generates through the running app (docker compose up, or make dev) at --url, caches the meshes
-in outputs/readme_visuals/ by front image and seed (--regen to redo them), and writes
+in outputs/readme_visuals/ by input views and seed (--regen to redo them), and writes
 docs/images/readme_views.png and docs/images/readme_turntable.gif.
 """
 
@@ -26,10 +27,14 @@ OUT = ROOT / "docs/images"
 CACHE = ROOT / "outputs/readme_visuals"
 BG = (255, 255, 255)
 INK = (90, 90, 90)
-MODELS = {  # label -> generate options besides the seed; each model's defaults in the app
-    "Direct3D-S2": {"generator": "direct3d_s2", "resolution": 512, "steps": 50},
-    "Hunyuan3D-2mv": {"generator": "hunyuan3d_2mv", "octree_resolution": 380, "steps": 50},
-}
+D3D = {"generator": "direct3d_s2", "resolution": 512, "steps": 50}  # the app's defaults
+HY = {"generator": "hunyuan3d_2mv", "octree_resolution": 380, "steps": 50}
+# (model label, generate options besides the seed, views it gets), one turntable panel each
+RUNS = [
+    ("Direct3D-S2", D3D, ["front"]),
+    ("Hunyuan3D-2mv", HY, ["front"]),
+    ("Hunyuan3D-2mv", HY, ["front", "back", "right"]),
+]
 
 
 def font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -60,6 +65,11 @@ def tile(cutout: Image.Image, size: int) -> Image.Image:
     return out
 
 
+def titled(img: Image.Image, name: str) -> Image.Image:
+    title, _, sub = name.partition("\n")
+    return label(label(img, sub, 18, top=True) if sub else img, title, 22, top=True)
+
+
 def views_strip(paths: dict[str, Path], size: int = 300) -> Image.Image:
     tiles = [label(tile(Image.open(p), size), name, 22, top=False) for name, p in paths.items()]
     out = Image.new("RGB", (sum(t.width for t in tiles), tiles[0].height), BG)
@@ -68,10 +78,10 @@ def views_strip(paths: dict[str, Path], size: int = 300) -> Image.Image:
     return out
 
 
-def generate(url: str, front: Path, options: dict) -> bytes:
-    """One /api/generate run on the front view; returns the GLB."""
-    with httpx.Client(timeout=900) as client, front.open("rb") as f:
-        files = {"view_front": (front.name, f, "image/png")}
+def generate(url: str, views: dict[str, Path], options: dict) -> bytes:
+    """One /api/generate run on these views (front first); returns the GLB."""
+    with httpx.Client(timeout=900) as client:
+        files = {f"view_{v}": (p.name, p.read_bytes(), "image/png") for v, p in views.items()}
         data = {"options": json.dumps(options)}
         with client.stream("POST", f"{url}/api/generate", files=files, data=data) as r:
             r.raise_for_status()
@@ -99,7 +109,8 @@ def load(glb: bytes) -> pv.PolyData:
 
 
 def turntable(meshes: dict[str, pv.PolyData], frames: int, size: int) -> list[Image.Image]:
-    """Frames of every mesh turning once around the vertical axis, side by side. Fixed
+    """Frames of every mesh turning once around the vertical axis, side by side, titled by its
+    key (a "\n" splits it into a title and a smaller subtitle). Fixed
     orthographic camera on +Z (the front), fixed lights, one scale for all meshes and angles."""
     radius = max(float(np.linalg.norm(m.points[:, [0, 2]], axis=1).max()) for m in meshes.values())
     height = max(float(m.points[:, 1].max()) for m in meshes.values())
@@ -123,9 +134,7 @@ def turntable(meshes: dict[str, pv.PolyData], frames: int, size: int) -> list[Im
         panels.append(shots)
     out = []
     for i in range(frames):
-        row = [
-            label(shots[i], name, 22, top=True) for name, shots in zip(meshes, panels, strict=True)
-        ]
+        row = [titled(shots[i], name) for name, shots in zip(meshes, panels, strict=True)]
         frame = Image.new("RGB", (sum(r.width for r in row), row[0].height), BG)
         for j, r in enumerate(row):
             frame.paste(r, (j * r.width, 0))
@@ -139,8 +148,8 @@ def main() -> None:
         ap.add_argument(f"--{v}", type=Path, required=True, help=f"{v} view: RGBA cutout PNG")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--url", default="http://localhost:8000")
-    ap.add_argument("--frames", type=int, default=72, help="per turn (72 = 5 degrees a frame)")
-    ap.add_argument("--size", type=int, default=360, help="px per panel")
+    ap.add_argument("--frames", type=int, default=60, help="per turn (60 = 6 degrees a frame)")
+    ap.add_argument("--size", type=int, default=300, help="px per panel")
     ap.add_argument("--regen", action="store_true", help="generate again, ignoring the cache")
     args = ap.parse_args()
     pv.OFF_SCREEN = True
@@ -151,18 +160,21 @@ def main() -> None:
     views.save(OUT / "readme_views.png", optimize=True)
     print(f"views -> {OUT / 'readme_views.png'}")
 
-    front_id = hashlib.sha256(args.front.read_bytes()).hexdigest()[:8]
+    paths = {"front": args.front, "back": args.back, "right": args.right}
     meshes = {}
-    for name, opts in MODELS.items():
-        path = CACHE / f"{opts['generator']}_{front_id}_seed{args.seed}.glb"
+    for model, opts, views in RUNS:
+        used = {v: paths[v] for v in views}
+        key = hashlib.sha256(b"".join(p.read_bytes() for p in used.values())).hexdigest()[:8]
+        path = CACHE / f"{opts['generator']}_{key}_seed{args.seed}.glb"
+        name = f"{model}\n{' + '.join(views) if len(views) > 1 else 'front only'}"
         if args.regen or not path.exists():
-            print(f"{name}: generating from the front view, seed {args.seed}")
-            path.write_bytes(generate(args.url, args.front, {**opts, "seed": args.seed}))
+            print(f"{model}: generating from {', '.join(views)}, seed {args.seed}")
+            path.write_bytes(generate(args.url, used, {**opts, "seed": args.seed}))
         meshes[name] = load(path.read_bytes())
-        print(f"{name}: {meshes[name].n_cells:,} faces ({path})")
+        print(f"{model} ({', '.join(views)}): {meshes[name].n_cells:,} faces ({path})")
 
     frames = turntable(meshes, args.frames, args.size)
-    caption = f"front photo only, seed {args.seed}"
+    caption = f"seed {args.seed}, each model's default settings"
     frames = [label(f, caption, 18, top=False) for f in frames]
     gif = OUT / "readme_turntable.gif"
     frames[0].save(gif, save_all=True, append_images=frames[1:], duration=80, loop=0, optimize=True)

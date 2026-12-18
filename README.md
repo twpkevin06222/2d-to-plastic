@@ -17,13 +17,20 @@ A dog photographed from the front, the back and its right side, cut out by SAM 3
 
 ![Cutouts of a dog from the front, back and right](docs/images/readme_views.png)
 
-Both generators from the **front photo alone**, with the same seed (42) and each one's default
-settings (Direct3D-S2 at resolution 512, Hunyuan3D-2mv at octree resolution 380, 50 steps):
+The generated meshes, all with the same seed (42) and each model's default settings
+(Direct3D-S2 at resolution 512, Hunyuan3D-2mv at octree resolution 380, 50 steps): both
+generators from the **front photo alone**, then Hunyuan3D-2mv from the **front, back and right**
+photos. The extra views reshape the profile, the tail and the raised head, which the dog holds
+in the back and side photos:
 
-![Direct3D-S2 and Hunyuan3D-2mv meshes of the dog turning 360 degrees](docs/images/readme_turntable.gif)
+![Direct3D-S2 and Hunyuan3D-2mv from the front photo, and Hunyuan3D-2mv from three views, turning 360 degrees](docs/images/readme_turntable.gif)
 
-To redo these with your own cutouts, with the app running:
+To redo the cutout strip and the turntable with your own cutouts, with the app running:
 `uv run python -m scripts.readme_visuals --front f.png --back b.png --right r.png`.
+
+And printed, on the printer's plate:
+
+<img src="docs/images/readme_print.jpg" alt="The printed dog standing on the build plate of a 3D printer" width="400">
 
 ## Pipeline
 
