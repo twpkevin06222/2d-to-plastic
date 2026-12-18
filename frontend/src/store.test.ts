@@ -251,3 +251,12 @@ describe('multi-view', () => {
     expect(st().stale).toMatchObject({ 1: false, 3: true })
   })
 })
+
+describe('segment defaults', () => {
+  it('starts every view with hard edge on, and a new photo keeps it on', () => {
+    const st = useStore.getState
+    st().setImage(blob('photo'))
+    expect(st().prompt.hardEdge).toBe(true)
+    for (const v of ['front', 'left', 'back', 'right'] as const) expect(st().views[v].prompt.hardEdge).toBe(true)
+  })
+})
