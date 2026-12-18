@@ -21,6 +21,7 @@ export function NumberField(props: {
   min?: number
   unit?: string
   placeholder?: string
+  hint?: string
   onChange: (v: number | null) => void
 }) {
   return (
@@ -34,11 +35,13 @@ export function NumberField(props: {
           step={props.step ?? 1}
           min={props.min}
           placeholder={props.placeholder}
+          aria-describedby={props.hint && `${props.id}-hint`}
           value={props.value ?? ''}
           onChange={(e) => props.onChange(e.target.value === '' ? null : Number(e.target.value))}
         />
         {props.unit && <em>{props.unit}</em>}
       </span>
+      {props.hint && <small id={`${props.id}-hint`} className="note">{props.hint}</small>}
     </label>
   )
 }
