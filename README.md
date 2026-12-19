@@ -10,6 +10,13 @@ Bambu Studio with the parts and AMS colours already assigned.
 
 Single user, single GPU, runs on your machine: nothing is uploaded anywhere.
 
+## Demo
+
+A rubber duck from photo to Bambu 3MF in 30 seconds: text-prompt segmentation, a Direct3D-S2
+mesh, print prep, P3-SAM parts with filament colours, and export (model steps sped up):
+
+[![Demo video: a rubber duck photo turned into a multi-colour Bambu 3MF](docs/images/readme_demo.jpg)](https://www.youtube.com/watch?v=bRVWlu7py5o)
+
 ## Example
 
 A dog photographed from the front, the back and its right side, cut out by SAM 3 with
