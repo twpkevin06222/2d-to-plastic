@@ -15,7 +15,7 @@ Single user, single GPU, runs on your machine: nothing is uploaded anywhere.
 A rubber duck from photo to Bambu 3MF in 30 seconds: text-prompt segmentation, a Direct3D-S2
 mesh, print prep, P3-SAM parts with filament colours, and export (model steps sped up):
 
-[![Demo video: a rubber duck photo turned into a multi-colour Bambu 3MF](https://img.youtube.com/vi/bRVWlu7py5o/hqdefault.jpg)](https://www.youtube.com/watch?v=bRVWlu7py5o)
+[![Demo video: a rubber duck photo turned into a multi-colour Bambu 3MF](docs/images/readme_demo.jpg)](https://www.youtube.com/watch?v=bRVWlu7py5o)
 
 ## Example
 
