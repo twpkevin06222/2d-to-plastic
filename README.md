@@ -1,6 +1,6 @@
-# img2print
+<img src="docs/images/readme_banner.png" alt="img2print: turn a photo into a multi-colour, print-ready 3MF for Bambu Lab">
 
-> Working name; the package will be renamed when the project name is decided.
+# img2print
 
 A local web tool that turns a photo of an object into a multi-colour, print-ready 3MF for
 Bambu Lab printers (Bambu Studio + AMS). You upload a photo (or up to four views of the same
